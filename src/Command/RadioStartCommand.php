@@ -1479,7 +1479,12 @@ class RadioStartCommand extends Command
                     // it — the call would fail anyway, and falsely reporting an
                     // auto-transition afterwards would skip the announced track
                     // so a different song plays right after the DJ intro.
-                    if (!$this->sonosApiBroken) {
+                    // In Spotify Connect mode the music must keep running through
+                    // Spotify: loading the track via the Sonos API switches the
+                    // speaker away from Spotify Connect, after which Spotify can
+                    // no longer reach it and only DJ clips are heard. The main
+                    // loop starts the track via Spotify once the clip is done.
+                    if (!$this->sonosApiBroken && $this->playbackMethod !== 'spotify_connect') {
                         try {
                             $preLoaded = $this->sonosApi->playSpotifyTrack($nextTrack['uri'], $nextTrack['title'], $nextTrack['artist']);
                             $io->writeln('<comment>→ Volgend nummer klaargezet tijdens clip</comment>');
