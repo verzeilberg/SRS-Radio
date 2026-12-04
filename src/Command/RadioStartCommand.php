@@ -1332,16 +1332,39 @@ class RadioStartCommand extends Command
         $io->writeln(sprintf('<comment>[listener note] From %s: %s</comment>', $note['sender'], $note['text']));
 
         try {
-            $djText = $this->djService->generate(new DjContext(
-                station:      'SRS FM',
-                track:        '',
-                artist:       '',
-                mood:         'friendly',
-                hour:         (int) date('H'),
-                type:         'listener_note',
-                listenerNote: $note['text'],
-                listenerName: $note['sender'],
-                recentTexts:  $this->djAnnouncementRepository->findRecentTexts('listener_note', 5),
+            // Fixed intro + the note verbatim (no LLM rewriting) + a short
+            // LLM-generated quirky closer that reacts to the note.
+            $noteText = trim((string) $note['text']);
+            if ($noteText === '') {
+                return;
+            }
+            // Make sure TTS pauses between the note and the closer.
+            if (!preg_match('/[.!?…]["\')]*$/u', $noteText)) {
+                $noteText .= '.';
+            }
+
+            $closer = '';
+            try {
+                $closer = $this->djService->generate(new DjContext(
+                    station:      'SRS FM',
+                    track:        '',
+                    artist:       '',
+                    mood:         'friendly',
+                    hour:         (int) date('H'),
+                    type:         'listener_note',
+                    listenerNote: $noteText,
+                    listenerName: $note['sender'],
+                    recentTexts:  $this->djAnnouncementRepository->findRecentTexts('listener_note', 5),
+                ));
+            } catch (\Throwable $e) {
+                $io->warning('Listener note closer failed, reading note without it: ' . $e->getMessage());
+            }
+
+            $djText = trim(sprintf(
+                '%s %s %s',
+                $this->djService->listenerNoteIntro($note['sender'] ?? null),
+                $noteText,
+                $closer,
             ));
             $io->writeln('<info>DJ:</info> ' . $djText);
 

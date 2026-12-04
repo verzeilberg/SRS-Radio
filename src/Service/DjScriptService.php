@@ -108,12 +108,32 @@ class DjScriptService
         return "{$base}\n\nIt's Theme Thursday! Today's theme is **{$theme}**. Announce this enthusiastically to kick off the day — make it sound like a special radio event. Mention that all day long we'll be playing {$theme} music. Max 2-3 sentences. Respond in {$lang}.";
     }
 
+    /**
+     * Fixed on-air intro for a listener note; the note itself is read verbatim after it.
+     */
+    public function listenerNoteIntro(?string $sender): string
+    {
+        $sender = trim((string) $sender);
+
+        if ($this->language === 'nl') {
+            return $sender !== ''
+                ? "We hebben een bericht ontvangen van {$sender}:"
+                : 'We hebben een bericht ontvangen van een luisteraar:';
+        }
+
+        return $sender !== ''
+            ? "We've received a message from {$sender}:"
+            : "We've received a message from one of our listeners:";
+    }
+
     private function buildListenerNotePrompt(string $base, DjContext $ctx): string
     {
         $from = $ctx->listenerName ? "from {$ctx->listenerName}" : 'from a listener';
         $note = $ctx->listenerNote ?? '';
 
-        return "{$base}\n\nA message came in {$from}: \"{$note}\". Read it out on air and respond to it warmly and naturally in radio DJ style. Keep it brief — max 2-3 sentences.";
+        return "{$base}\n\nYou have just read out, word for word, this message {$from}: \"{$note}\".\n"
+            . "Now write ONLY a short, quirky, humorous one-liner reacting to that message — a playful remark, a witty twist or a light joke based on its content. "
+            . "Do NOT repeat, quote or paraphrase the message, and do NOT introduce it again. Keep it good-natured. Max 1 sentence.";
     }
 
     private function buildRankingPrompt(string $base, DjContext $ctx): string
