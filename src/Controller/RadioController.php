@@ -244,7 +244,10 @@ class RadioController extends AbstractController
      * Receives a Teams channel message from a Power Automate flow.
      *
      * Header: X-Teams-Secret: <TEAMS_INBOUND_SECRET>
-     * Body:   { "id", "channel", "author", "content" (HTML allowed), "timestamp", "url" }
+     * Body:   { "id", "channel", "author", "content" (HTML allowed), "timestamp", "url",
+     *           "attachments" (optional: the trigger's attachments array, for Adaptive Cards),
+     *           "environment" (optional: "test" | "productie" — marks an ERP test-result channel;
+     *                          such messages feed the test summary instead of the message list) }
      */
     #[Route('/api/teams-message', methods: ['POST'])]
     public function teamsMessage(Request $request): JsonResponse
@@ -261,27 +264,57 @@ class RadioController extends AbstractController
             return new JsonResponse(['error' => 'Invalid JSON'], 400);
         }
 
-        $content = $this->teamsHtmlToText((string) ($data['content'] ?? ''));
-        if ($content === '') {
+        $title = null;
+        $url   = $data['url'] ?? null;
+
+        // Bot posts (e.g. Workflows) carry an Adaptive Card; the HTML body is then just <attachment id="…">
+        $card = $this->teamsFindAdaptiveCard($data['attachments'] ?? null);
+        if ($card !== null) {
+            $lines = [];
+            $this->teamsCardText($card, $lines, $cardUrl);
+            $title   = array_shift($lines);
+            $content = implode("\n", $lines);
+            $url     = $cardUrl ?? $url;
+        } else {
+            $content = $this->teamsHtmlToText((string) ($data['content'] ?? ''));
+        }
+
+        if ($content === '' && ($title === null || $title === '')) {
             // Reactions, edits without text, attachments-only posts: nothing to show
             return new JsonResponse(['ok' => true, 'skipped' => true]);
         }
 
         try {
-            $timestamp = (new \DateTimeImmutable((string) ($data['timestamp'] ?? 'now')))->format('c');
+            $timestamp = new \DateTimeImmutable((string) ($data['timestamp'] ?? 'now'));
         } catch (\Exception) {
-            $timestamp = (new \DateTimeImmutable())->format('c');
+            $timestamp = new \DateTimeImmutable();
         }
+        // Stored in UTC so timestamps compare correctly as strings
+        $timestamp = $timestamp->setTimezone(new \DateTimeZone('UTC'))->format('c');
 
-        $url = $data['url'] ?? null;
         $message = [
-            'id'        => (string) ($data['id'] ?? sha1($timestamp . $content)),
-            'channel'   => mb_substr(trim((string) ($data['channel'] ?? $data['title'] ?? 'Teams')), 0, 80),
-            'author'    => mb_substr(trim((string) ($data['author'] ?? 'Onbekend')), 0, 80),
+            'id'        => (string) ($data['id'] ?? sha1($timestamp . $title . $content)),
+            'channel'   => mb_substr(trim((string) ($data['channel'] ?? 'Teams')), 0, 80),
+            'author'    => mb_substr(trim((string) ($data['author'] ?? '')) ?: 'Onbekend', 0, 80),
+            'title'     => $title !== null ? mb_substr($title, 0, 200) : null,
             'content'   => mb_strlen($content) > 500 ? mb_substr($content, 0, 499) . '…' : $content,
+            'status'    => $this->teamsStatus($title ?? $content),
             'timestamp' => $timestamp,
             'url'       => is_string($url) && str_starts_with($url, 'https://') ? $url : null,
         ];
+
+        if (isset($data['environment']) && $data['environment'] !== '') {
+            $env = self::ERP_ENVIRONMENTS[strtolower(trim((string) $data['environment']))] ?? null;
+            if ($env === null) {
+                return new JsonResponse(['error' => 'Unknown environment, use "test" or "productie"'], 400);
+            }
+            if ($message['status'] === null) {
+                // Chatter in the test channel without a ✅/❌ result does not count as a run
+                return new JsonResponse(['ok' => true, 'skipped' => true]);
+            }
+            $this->recordErpTestResult($env, $message);
+            return new JsonResponse(['ok' => true, 'environment' => $env]);
+        }
 
         $file = $this->projectDir . '/var/teams-messages.json';
         $fp = fopen($file, 'c+');
@@ -301,12 +334,162 @@ class RadioController extends AbstractController
         return new JsonResponse(['ok' => true]);
     }
 
+    /** Accepted "environment" values → storage key. */
+    private const ERP_ENVIRONMENTS = [
+        'test' => 'test', 'acc' => 'test', 'acceptatie' => 'test',
+        'productie' => 'productie', 'production' => 'productie', 'prod' => 'productie',
+    ];
+    private const ERP_LABELS = ['test' => 'Test', 'productie' => 'Productie'];
+
+    /** Today's ERP test runs per environment: latest result per run, "x/y geslaagd". */
+    #[Route('/api/erp-tests', methods: ['GET'])]
+    public function erpTests(): JsonResponse
+    {
+        $tz    = new \DateTimeZone('Europe/Amsterdam');
+        $today = (new \DateTimeImmutable('now', $tz))->format('Y-m-d');
+        $file  = $this->projectDir . '/var/erp-test-results.json';
+        $store = file_exists($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
+
+        $result = [];
+        foreach (self::ERP_LABELS as $env => $label) {
+            $runs = array_filter(
+                $store[$env] ?? [],
+                fn(array $r) => (new \DateTimeImmutable($r['timestamp']))->setTimezone($tz)->format('Y-m-d') === $today,
+            );
+            $failed = array_values(array_map(fn(array $r) => $r['name'], array_filter($runs, fn(array $r) => $r['status'] === 'fail')));
+            sort($failed);
+            $result[] = [
+                'key'    => $env,
+                'label'  => $label,
+                'total'  => count($runs),
+                'passed' => count($runs) - count($failed),
+                'failed' => $failed,
+            ];
+        }
+
+        return new JsonResponse(['date' => $today, 'environments' => $result]);
+    }
+
+    private function recordErpTestResult(string $env, array $message): void
+    {
+        $name = $this->erpRunName($message['title'] ?? $message['content']);
+        $key  = mb_strtolower($name);
+
+        $file = $this->projectDir . '/var/erp-test-results.json';
+        $fp = fopen($file, 'c+');
+        flock($fp, LOCK_EX);
+        $store = json_decode(stream_get_contents($fp) ?: '[]', true) ?: [];
+
+        $existing = $store[$env][$key] ?? null;
+        // Only a newer run replaces the stored one (Power Automate may deliver out of order)
+        if ($existing === null || strcmp($message['timestamp'], $existing['timestamp']) >= 0) {
+            $store[$env][$key] = [
+                'name'      => $name,
+                'status'    => $message['status'],
+                'title'     => $message['title'],
+                'timestamp' => $message['timestamp'],
+            ];
+        }
+
+        // Keep two days so the summary survives midnight-ish runs; older entries are dropped
+        $cutoff = (new \DateTimeImmutable('-2 days', new \DateTimeZone('UTC')))->format('c');
+        foreach ($store as $e => $runs) {
+            $store[$e] = array_filter($runs, fn(array $r) => strcmp($r['timestamp'], $cutoff) >= 0);
+        }
+
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, json_encode($store, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+
+    /** "❌ Woensdag logistiek (OK: 1845, NOK: 1)" → "logistiek"; "✅ Woensdag - Shopify CI 'main' PHP CS Fixer (Files: 0)" → "Shopify CI 'main' PHP CS Fixer". */
+    private function erpRunName(string $title): string
+    {
+        $name = strtok(trim($title), "\n");
+        $name = preg_replace('/^[^\p{L}\p{N}]+/u', '', $name);                                   // leading emoji / symbols
+        $name = preg_replace('/^(maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\b\s*[-–:]?\s*/iu', '', $name);
+        $name = preg_replace('/\s*\([^)]*\)\s*$/u', '', $name);                                     // trailing "(OK: …)"
+        return trim($name) !== '' ? trim($name) : trim($title);
+    }
+
     #[Route('/api/teams-message', methods: ['GET'])]
     public function getTeamsMessage(): JsonResponse
     {
         $file = $this->projectDir . '/var/teams-messages.json';
         $messages = file_exists($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
         return new JsonResponse(['messages' => $messages]);
+    }
+
+    /**
+     * Teams attachments as Power Automate delivers them: an array (or JSON string) of
+     * { contentType, content } where content is the card as a JSON string.
+     */
+    private function teamsFindAdaptiveCard(mixed $attachments): ?array
+    {
+        if (is_string($attachments)) {
+            $attachments = json_decode($attachments, true);
+        }
+        if (!is_array($attachments)) {
+            return null;
+        }
+        foreach ($attachments as $att) {
+            if (!is_array($att) || ($att['contentType'] ?? '') !== 'application/vnd.microsoft.card.adaptive') {
+                continue;
+            }
+            $card = is_string($att['content'] ?? null) ? json_decode($att['content'], true) : ($att['content'] ?? null);
+            if (is_array($card)) {
+                return $card;
+            }
+        }
+        return null;
+    }
+
+    /** Collects the visible text of an Adaptive Card in reading order, including Action.ShowCard contents. */
+    private function teamsCardText(array $node, array &$lines, ?string &$url): void
+    {
+        $type = $node['type'] ?? null;
+
+        if ($type === 'TextBlock' && isset($node['text'])) {
+            $lines[] = trim(strip_tags((string) $node['text']));
+        } elseif ($type === 'RichTextBlock') {
+            $text = implode('', array_map(fn($i) => is_array($i) ? ($i['text'] ?? '') : (string) $i, $node['inlines'] ?? []));
+            $lines[] = trim($text);
+        } elseif ($type === 'FactSet') {
+            foreach ($node['facts'] ?? [] as $fact) {
+                $lines[] = trim(($fact['title'] ?? '') . ': ' . ($fact['value'] ?? ''), ' :');
+            }
+        } elseif ($type === 'Action.OpenUrl' && $url === null && is_string($node['url'] ?? null)) {
+            $url = $node['url'];
+        }
+
+        foreach (['body', 'items', 'columns', 'actions', 'card'] as $key) {
+            $children = $node[$key] ?? null;
+            if ($key === 'card' && is_array($children)) {
+                $children = [$children];
+            }
+            foreach (is_array($children) ? $children : [] as $child) {
+                if (is_array($child)) {
+                    $this->teamsCardText($child, $lines, $url);
+                }
+            }
+        }
+
+        $lines = array_values(array_filter($lines, fn(string $l) => $l !== ''));
+    }
+
+    /** 'ok' / 'fail' from the CI-style emoji or "NOK: n" counts, null when it is an ordinary message. */
+    private function teamsStatus(string $text): ?string
+    {
+        $text = ltrim($text);
+        if (preg_match('/^(❌|✖|×|⛔|🔴)/u', $text) || preg_match('/\bNOK:\s*[1-9]/', $text)) {
+            return 'fail';
+        }
+        if (preg_match('/^(✅|✔|☑|🟢)/u', $text)) {
+            return 'ok';
+        }
+        return null;
     }
 
     /** Teams delivers message bodies as HTML; the dashboard shows plain text. */

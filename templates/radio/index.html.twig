@@ -556,6 +556,58 @@
         margin-bottom: 0.5rem;
     }
 
+    .erp-content {
+        width: 100%;
+        padding: 0.6rem;
+        gap: 0.6rem;
+        box-sizing: border-box;
+        justify-content: stretch;
+        align-items: stretch;
+    }
+
+    .erp-env {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        border-radius: 10px;
+        background: rgba(255,255,255,0.05);
+        color: rgba(255,255,255,0.45);
+        transition: background 0.6s ease, box-shadow 0.6s ease;
+        overflow: hidden;
+        padding: 0.25rem 0.5rem;
+    }
+
+    .erp-env.is-ok   { background: linear-gradient(135deg, #1f7a3a, #2e9e4f); color: #fff; }
+    .erp-env.is-fail { background: linear-gradient(135deg, #8b1a1a, #c62828); color: #fff; box-shadow: 0 0 18px rgba(255,60,60,0.35); }
+
+    .erp-label {
+        font-size: clamp(0.7rem, 1.6vh, 0.95rem);
+        font-weight: 900;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        opacity: 0.85;
+    }
+
+    .erp-score {
+        font-family: 'Raleway', sans-serif;
+        font-size: clamp(1.6rem, 5vh, 3rem);
+        font-weight: 900;
+        line-height: 1.05;
+    }
+
+    .erp-sub {
+        font-size: clamp(0.65rem, 1.5vh, 0.85rem);
+        font-weight: 600;
+        opacity: 0.9;
+        max-width: 100%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
     .teams-content {
         width: 100%;
         align-items: stretch;
@@ -581,6 +633,24 @@
         border-left: 3px solid #2ea3f2;
         border-radius: 8px;
         flex-shrink: 0;
+    }
+
+    .teams-msg.status-ok   { border-left-color: #4caf50; }
+    .teams-msg.status-fail { border-left-color: #ff4d4d; background: rgba(255,77,77,0.10); }
+
+    .teams-title {
+        font-size: clamp(0.85rem, 2vh, 1.1rem);
+        font-weight: 800;
+        line-height: 1.3;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .teams-title + .teams-body {
+        font-size: clamp(0.75rem, 1.7vh, 0.95rem);
+        color: rgba(255,255,255,0.75);
+        -webkit-line-clamp: 2;
     }
 
     .teams-msg.is-new {
@@ -1473,7 +1543,10 @@
 
     {# Row 2: Extra 2, DJ text + 3 extra = 5 total #}
     <div class="grid-cell cell-extra-2">
-        <div class="extra-content" id="extra-2"></div>
+        <div class="extra-content erp-content" id="erp-tests">
+            <div class="erp-env" id="erp-env-test"><div class="erp-label">Test</div><div class="erp-score">–</div></div>
+            <div class="erp-env" id="erp-env-productie"><div class="erp-label">Productie</div><div class="erp-score">–</div></div>
+        </div>
     </div>
     <div class="grid-cell cell-dj-text">
         <div class="dj-text" id="dj-text">—</div>
@@ -2217,13 +2290,15 @@ async function pollTeams() {
 
         list.innerHTML = messages.map(m => {
             const isNew = changed && knownTeamsIds !== null && !knownTeamsIds.includes(m.id);
+            const status = m.status === 'ok' || m.status === 'fail' ? ` status-${m.status}` : '';
             return `
-            <div class="teams-msg${isNew ? ' is-new' : ''}">
+            <div class="teams-msg${status}${isNew ? ' is-new' : ''}">
                 <div class="teams-meta">
                     <span><span class="teams-author">${escapeHtml(m.author)}</span> · ${escapeHtml(m.channel)}</span>
                     <span>${teamsTimeLabel(m.timestamp)}</span>
                 </div>
-                <div class="teams-body">${escapeHtml(m.content)}</div>
+                ${m.title ? `<div class="teams-title">${escapeHtml(m.title)}</div>` : ''}
+                ${m.content ? `<div class="teams-body">${escapeHtml(m.content)}</div>` : ''}
             </div>`;
         }).join('');
         knownTeamsIds = messages.map(m => m.id);
@@ -2232,6 +2307,32 @@ async function pollTeams() {
 
 setInterval(pollTeams, 15000);
 pollTeams();
+// ──────────────────────────────────────────────────────────────────────────
+// ── ERP test summary (test / productie) ───────────────────────────────────
+async function pollErpTests() {
+    try {
+        const res  = await fetch('/api/erp-tests', { cache: 'no-cache' });
+        const data = await res.json();
+        for (const env of data.environments || []) {
+            const el = document.getElementById(`erp-env-${env.key}`);
+            if (!el) continue;
+            el.classList.toggle('is-ok',   env.total > 0 && env.failed.length === 0);
+            el.classList.toggle('is-fail', env.failed.length > 0);
+            const sub = env.total === 0
+                ? 'nog geen runs vandaag'
+                : env.failed.length === 0
+                    ? 'geslaagd'
+                    : `${env.failed.length} gefaald: ${env.failed.join(', ')}`;
+            el.innerHTML = `
+                <div class="erp-label">${escapeHtml(env.label)}</div>
+                <div class="erp-score">${env.total === 0 ? '–' : `${env.passed}/${env.total}`}</div>
+                <div class="erp-sub" title="${escapeHtml(sub)}">${escapeHtml(sub)}</div>`;
+        }
+    } catch {}
+}
+
+setInterval(pollErpTests, 15000);
+pollErpTests();
 // ──────────────────────────────────────────────────────────────────────────
 </script>
 {% endblock %}
