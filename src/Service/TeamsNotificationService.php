@@ -16,10 +16,37 @@ class TeamsNotificationService
         $isPowerAutomate = str_contains($this->webhookUrl, 'powerautomate') || str_contains($this->webhookUrl, 'powerplatform');
 
         if ($isPowerAutomate) {
+            // The Teams Workflows webhook ("Post card in a chat or channel") only accepts an
+            // Adaptive Card in attachments; plain fields are acknowledged with 202 but the flow
+            // then fails, so nothing shows up in Teams.
             $payload = [
-                'title' => $title,
-                'message' => $message,
-                'timestamp' => (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam')))->format('c'),
+                'type' => 'message',
+                'attachments' => [
+                    [
+                        'contentType' => 'application/vnd.microsoft.card.adaptive',
+                        'contentUrl' => null,
+                        'content' => [
+                            '$schema' => 'http://adaptivecards.io/schemas/adaptive-card.json',
+                            'type' => 'AdaptiveCard',
+                            'version' => '1.4',
+                            'body' => [
+                                [
+                                    'type' => 'TextBlock',
+                                    'text' => $title,
+                                    'size' => 'Medium',
+                                    'weight' => 'Bolder',
+                                    'wrap' => true,
+                                ],
+                                [
+                                    'type' => 'TextBlock',
+                                    'text' => $message,
+                                    'wrap' => true,
+                                ],
+                            ],
+                            'msteams' => ['width' => 'Full'],
+                        ],
+                    ],
+                ],
             ];
         } else {
             $payload = [
