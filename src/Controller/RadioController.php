@@ -246,8 +246,9 @@ class RadioController extends AbstractController
      * Header: X-Teams-Secret: <TEAMS_INBOUND_SECRET>
      * Body:   { "id", "channel", "author", "content" (HTML allowed), "timestamp", "url",
      *           "attachments" (optional: the trigger's attachments array, for Adaptive Cards),
-     *           "environment" (optional: "test" | "productie" — marks an ERP test-result channel;
-     *                          such messages feed the test summary instead of the message list) }
+     *           "environment" (optional: "test" | "productie" — marks an ERP test result;
+     *                          such messages feed the test summary instead of the message list),
+     *           "status" (optional: "ok" | "fail" — overrides detection from the title emoji) }
      */
     #[Route('/api/teams-message', methods: ['POST'])]
     public function teamsMessage(Request $request): JsonResponse
@@ -298,7 +299,7 @@ class RadioController extends AbstractController
             'author'    => mb_substr(trim((string) ($data['author'] ?? '')) ?: 'Onbekend', 0, 80),
             'title'     => $title !== null ? mb_substr($title, 0, 200) : null,
             'content'   => mb_strlen($content) > 500 ? mb_substr($content, 0, 499) . '…' : $content,
-            'status'    => $this->teamsStatus($title ?? $content),
+            'status'    => in_array($data['status'] ?? null, ['ok', 'fail'], true) ? $data['status'] : $this->teamsStatus($title ?? $content),
             'timestamp' => $timestamp,
             'url'       => is_string($url) && str_starts_with($url, 'https://') ? $url : null,
         ];
@@ -411,6 +412,7 @@ class RadioController extends AbstractController
         $name = preg_replace('/^[^\p{L}\p{N}]+/u', '', $name);                                   // leading emoji / symbols
         $name = preg_replace('/^(maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\b\s*[-–:]?\s*/iu', '', $name);
         $name = preg_replace('/\s*\([^)]*\)\s*$/u', '', $name);                                     // trailing "(OK: …)"
+        $name = preg_replace('/\s*-\s*testgroep gecrashed\s*$/iu', '', $name);                       // crash card of the same group
         return trim($name) !== '' ? trim($name) : trim($title);
     }
 
@@ -452,10 +454,10 @@ class RadioController extends AbstractController
         $type = $node['type'] ?? null;
 
         if ($type === 'TextBlock' && isset($node['text'])) {
-            $lines[] = trim(strip_tags((string) $node['text']));
+            $lines[] = trim(html_entity_decode(strip_tags((string) $node['text']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         } elseif ($type === 'RichTextBlock') {
             $text = implode('', array_map(fn($i) => is_array($i) ? ($i['text'] ?? '') : (string) $i, $node['inlines'] ?? []));
-            $lines[] = trim($text);
+            $lines[] = trim(html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         } elseif ($type === 'FactSet') {
             foreach ($node['facts'] ?? [] as $fact) {
                 $lines[] = trim(($fact['title'] ?? '') . ': ' . ($fact['value'] ?? ''), ' :');
