@@ -39,6 +39,7 @@ class RadioController extends AbstractController
         private string $jiraAlarmAccount,
         private string $jiraAlarmLabels,
         private string $projectDir,
+        private string $teamsInboundSecret = '',
         private bool $themeVoteTestMode = false,
     ) {}
 
@@ -237,43 +238,85 @@ class RadioController extends AbstractController
         return new JsonResponse($data);
     }
 
+    private const TEAMS_MESSAGES_KEEP = 10;
+
+    /**
+     * Receives a Teams channel message from a Power Automate flow.
+     *
+     * Header: X-Teams-Secret: <TEAMS_INBOUND_SECRET>
+     * Body:   { "id", "channel", "author", "content" (HTML allowed), "timestamp", "url" }
+     */
     #[Route('/api/teams-message', methods: ['POST'])]
     public function teamsMessage(Request $request): JsonResponse
     {
+        if ($this->teamsInboundSecret === '') {
+            return new JsonResponse(['error' => 'TEAMS_INBOUND_SECRET not configured'], 503);
+        }
+        if (!hash_equals($this->teamsInboundSecret, (string) $request->headers->get('X-Teams-Secret', ''))) {
+            return new JsonResponse(['error' => 'Unauthorized'], 401);
+        }
+
         $data = json_decode($request->getContent(), true);
-        
-        // Expected format from Power Automate:
-        // {
-        //   "title": "Channel name",
-        //   "author": "Author name",
-        //   "content": "Message content",
-        //   "timestamp": "2026-01-15T10:30:00Z",
-        //   "url": "https://teams.microsoft.com/..."
-        // }
-        
+        if (!is_array($data)) {
+            return new JsonResponse(['error' => 'Invalid JSON'], 400);
+        }
+
+        $content = $this->teamsHtmlToText((string) ($data['content'] ?? ''));
+        if ($content === '') {
+            // Reactions, edits without text, attachments-only posts: nothing to show
+            return new JsonResponse(['ok' => true, 'skipped' => true]);
+        }
+
+        try {
+            $timestamp = (new \DateTimeImmutable((string) ($data['timestamp'] ?? 'now')))->format('c');
+        } catch (\Exception) {
+            $timestamp = (new \DateTimeImmutable())->format('c');
+        }
+
+        $url = $data['url'] ?? null;
         $message = [
-            'title' => $data['title'] ?? 'Teams',
-            'author' => $data['author'] ?? 'Onbekend',
-            'content' => $data['content'] ?? '',
-            'timestamp' => $data['timestamp'] ?? (new \DateTimeImmutable())->format('c'),
-            'url' => $data['url'] ?? null,
+            'id'        => (string) ($data['id'] ?? sha1($timestamp . $content)),
+            'channel'   => mb_substr(trim((string) ($data['channel'] ?? $data['title'] ?? 'Teams')), 0, 80),
+            'author'    => mb_substr(trim((string) ($data['author'] ?? 'Onbekend')), 0, 80),
+            'content'   => mb_strlen($content) > 500 ? mb_substr($content, 0, 499) . '…' : $content,
+            'timestamp' => $timestamp,
+            'url'       => is_string($url) && str_starts_with($url, 'https://') ? $url : null,
         ];
-        
-        $file = $this->projectDir . '/var/teams-message.json';
-        file_put_contents($file, json_encode($message, JSON_PRETTY_PRINT));
-        
+
+        $file = $this->projectDir . '/var/teams-messages.json';
+        $fp = fopen($file, 'c+');
+        flock($fp, LOCK_EX);
+        $messages = json_decode(stream_get_contents($fp) ?: '[]', true) ?: [];
+        // Same id again (e.g. Power Automate retry) replaces the earlier copy
+        $messages = array_values(array_filter($messages, fn(array $m) => ($m['id'] ?? null) !== $message['id']));
+        $messages[] = $message;
+        usort($messages, fn(array $a, array $b) => strcmp($b['timestamp'], $a['timestamp']));
+        $messages = array_slice($messages, 0, self::TEAMS_MESSAGES_KEEP);
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, json_encode($messages, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        flock($fp, LOCK_UN);
+        fclose($fp);
+
         return new JsonResponse(['ok' => true]);
     }
 
     #[Route('/api/teams-message', methods: ['GET'])]
     public function getTeamsMessage(): JsonResponse
     {
-        $file = $this->projectDir . '/var/teams-message.json';
-        if (!file_exists($file)) {
-            return new JsonResponse(['message' => null]);
-        }
-        $data = json_decode(file_get_contents($file), true);
-        return new JsonResponse(['message' => $data]);
+        $file = $this->projectDir . '/var/teams-messages.json';
+        $messages = file_exists($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
+        return new JsonResponse(['messages' => $messages]);
+    }
+
+    /** Teams delivers message bodies as HTML; the dashboard shows plain text. */
+    private function teamsHtmlToText(string $html): string
+    {
+        $html = preg_replace('#<(br|/p|/div|/li)\b[^>]*>#i', "\n", $html);
+        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = preg_replace("/[ \t\x{00A0}]+/u", ' ', $text);
+        $text = preg_replace("/\s*\n\s*/", "\n", $text);
+        return trim($text);
     }
 
     #[Route('/api/theme-vote/public-status', methods: ['GET'])]
