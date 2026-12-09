@@ -584,7 +584,7 @@
     .erp-env.is-fail { background: linear-gradient(135deg, #8b1a1a, #c62828); color: #fff; box-shadow: 0 0 18px rgba(255,60,60,0.35); }
 
     .erp-label {
-        font-size: clamp(0.7rem, 1.6vh, 0.95rem);
+        font-size: clamp(0.85rem, 2vh, 1.2rem);
         font-weight: 900;
         letter-spacing: 0.12em;
         text-transform: uppercase;
@@ -593,13 +593,13 @@
 
     .erp-score {
         font-family: 'Raleway', sans-serif;
-        font-size: clamp(1.6rem, 5vh, 3rem);
+        font-size: clamp(2rem, 7vh, 4rem);
         font-weight: 900;
         line-height: 1.05;
     }
 
     .erp-sub {
-        font-size: clamp(0.65rem, 1.5vh, 0.85rem);
+        font-size: clamp(0.75rem, 1.8vh, 1rem);
         font-weight: 600;
         opacity: 0.9;
         max-width: 100%;
@@ -1541,15 +1541,16 @@
         </div>
     </div>
 
-    {# Row 2: Extra 2, DJ text + 3 extra = 5 total #}
+    {# Row 2: ERP Productie, ERP Test, Teams (span 2), Theme Thursday = 5 total #}
     <div class="grid-cell cell-extra-2">
-        <div class="extra-content erp-content" id="erp-tests">
-            <div class="erp-env" id="erp-env-test"><div class="erp-label">Test</div><div class="erp-score">–</div></div>
+        <div class="extra-content erp-content">
             <div class="erp-env" id="erp-env-productie"><div class="erp-label">Productie</div><div class="erp-score">–</div></div>
         </div>
     </div>
-    <div class="grid-cell cell-dj-text">
-        <div class="dj-text" id="dj-text">—</div>
+    <div class="grid-cell cell-erp-test">
+        <div class="extra-content erp-content">
+            <div class="erp-env" id="erp-env-test"><div class="erp-label">Test</div><div class="erp-score">–</div></div>
+        </div>
     </div>
     <div class="grid-cell cell-extra-5" style="grid-column: span 2;">
         <div class="extra-content teams-content" id="extra-5">
@@ -1577,8 +1578,8 @@
             <span id="on-air-label">verbinden…</span>
         </div>
     </div>
-    <div class="grid-cell cell-setup">
-
+    <div class="grid-cell cell-dj-text">
+        <div class="dj-text" id="dj-text">—</div>
     </div>
     <div class="grid-cell cell-extra-8">
         <div class="extra-content" id="extra-8"></div>
