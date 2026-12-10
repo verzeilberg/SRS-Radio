@@ -57,7 +57,7 @@ class RadioStartCommand extends Command
     private int $tracksSinceDj   = 0;
     private int $djEveryNTracks  = 2;
 
-    private int $tracksSinceCommercial = 10;
+    private int $tracksSinceCommercial = 0; // first break after commercialsEveryNTracks songs, not right after start
     private int $commercialsEveryNTracks = 4;
 
     // Pre-generated DJ clip for the next track (generated during current track playback)
