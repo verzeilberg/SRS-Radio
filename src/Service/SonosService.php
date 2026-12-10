@@ -328,10 +328,13 @@ XML;
 
         preg_match('/<TrackDuration>(.*?)<\/TrackDuration>/', $body, $duration);
         preg_match('/<RelTime>(.*?)<\/RelTime>/', $body, $position);
+        preg_match('/<TrackURI>(.*?)<\/TrackURI>/', $body, $uri);
 
         return [
             'duration' => $this->timeToSeconds($duration[1] ?? '0:00:00'),
             'position' => $this->timeToSeconds($position[1] ?? '0:00:00'),
+            // Spotify tracks show up as x-sonos-spotify:spotify%3atrack%3a<id>?…
+            'uri'      => html_entity_decode($uri[1] ?? '', ENT_QUOTES | ENT_XML1),
         ];
     }
 

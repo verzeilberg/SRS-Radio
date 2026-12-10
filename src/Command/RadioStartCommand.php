@@ -64,6 +64,8 @@ class RadioStartCommand extends Command
     private ?string $preGeneratedDjUrl  = null;
     private ?string $preGeneratedDjText = null;
     private ?string $preGeneratedDjType = 'between_tracks';
+    /** Clip of a scheduled moment (news, weather, …) made during the previous track; see pregenerateTimeEvent(). */
+    private ?array  $preGeneratedTimeEvent = null;
 
     // Built in constructor so WEATHER_HOUR can be injected: [hour, day-of-week, type]
     private array $timeEvents;
@@ -442,12 +444,7 @@ class RadioStartCommand extends Command
             // Play any birthday announcements queued by the 11:00 time event
             if (!empty($this->pendingBirthdays)) {
                 // Discard pre-generated DJ clip — birthday will play a song and re-pick next track
-                if ($this->preGeneratedDjUrl !== null) {
-                    $this->tts->delete($this->preGeneratedDjUrl);
-                    $this->preGeneratedDjUrl  = null;
-                    $this->preGeneratedDjText = null;
-                    $this->preGeneratedDjType = 'between_tracks';
-                }
+                $this->discardPregenerated();
                 $wasPreQueued = false;
                 foreach ($this->pendingBirthdays as $birthday) {
                     $this->playBirthdayAnnouncement($birthday, $io);
@@ -459,12 +456,7 @@ class RadioStartCommand extends Command
             // Play an approved song request before the next regular track
             if ($this->playApprovedSongRequest($io)) {
                 // Discard any pre-generated DJ intro — it was written for a different song
-                if ($this->preGeneratedDjUrl !== null) {
-                    $this->tts->delete($this->preGeneratedDjUrl);
-                    $this->preGeneratedDjUrl  = null;
-                    $this->preGeneratedDjText = null;
-                    $this->preGeneratedDjType = 'between_tracks';
-                }
+                $this->discardPregenerated();
                 $nextTrack     = $this->pickTrack($io);
                 $nextNextTrack = $nextTrack ? $this->pickTrack($io, [$nextTrack['id']]) : null;
                 $wasPreQueued  = false;
@@ -526,12 +518,7 @@ class RadioStartCommand extends Command
                 } catch (\Throwable $e) {
                     $io->error('Playback error: ' . $e->getMessage());
                     // Discard pre-generated DJ clip since track changed
-                    if ($this->preGeneratedDjUrl !== null) {
-                        $this->tts->delete($this->preGeneratedDjUrl);
-                        $this->preGeneratedDjUrl  = null;
-                        $this->preGeneratedDjText = null;
-                        $this->preGeneratedDjType = 'between_tracks';
-                    }
+                    $this->discardPregenerated();
                     sleep(10);
                     $nextTrack     = $this->pickTrack($io);
                     $nextNextTrack = $nextTrack ? $this->pickTrack($io, [$nextTrack['id']]) : null;
@@ -572,29 +559,32 @@ class RadioStartCommand extends Command
             if ($nextTrack !== null) {
                 $this->tracksSinceDj++;
                 $djDue = $this->tracksSinceDj >= $this->djEveryNTracks;
+
+                // A scheduled moment (news, weather, …) falling before this track ends is made now
+                // as well; its clip already announces the next song, so no separate intro then.
+                $timeEventReady = $this->pregenerateTimeEvent($track, $nextTrack, $io);
+
                 if ($djDue) {
                     $this->tracksSinceDj  = 0;
                     $this->djEveryNTracks = random_int(2, 3);
-                    // Generate DJ clip asynchronously (non-blocking fire-and-forget via background process)
-                    // For now, generate synchronously but early - during current track playback
-                    [$this->preGeneratedDjText, $this->preGeneratedDjUrl, $this->preGeneratedDjType] =
-                        $this->pregenerateDjAnnouncement($nextTrack, $io);
+                    if (!$timeEventReady) {
+                        // Generated synchronously but early — during current track playback
+                        [$this->preGeneratedDjText, $this->preGeneratedDjUrl, $this->preGeneratedDjType] =
+                            $this->pregenerateDjAnnouncement($nextTrack, $io);
+                    }
                 }
+                // A clip is coming at the boundary: don't pre-queue, the clip plays first
+                $djDue = $djDue || $timeEventReady;
             }
 
             // Pre-queue next track on Sonos UPnP for seamless transition
             // (only when no DJ clip is coming up, since DJ clips use SetAVTransportURI which clears the queue)
             $canPreQueue = !$djDue && $nextTrack !== null;
-            $this->waitForTrackToEnd($io, $canPreQueue ? $nextTrack : null, $wasPreQueued);
+            $this->waitForTrackToEnd($io, $canPreQueue ? $nextTrack : null, $wasPreQueued, $track);
 
             if ($this->skipCurrent) {
                 // Discard pre-generated DJ clip — skip means nextTrack becomes current track
-                if ($this->preGeneratedDjUrl !== null) {
-                    $this->tts->delete($this->preGeneratedDjUrl);
-                    $this->preGeneratedDjUrl  = null;
-                    $this->preGeneratedDjText = null;
-                    $this->preGeneratedDjType = 'between_tracks';
-                }
+                $this->discardPregenerated();
                 $wasPreQueued      = false;
                 $this->skipCurrent = false;
             }
@@ -652,10 +642,27 @@ class RadioStartCommand extends Command
                 parent::__construct($stream, $verbosity, $decorated, $formatter);
             }
 
+            private bool $atLineStart = true;
+
             protected function doWrite(string $message, bool $newline): void
             {
                 parent::doWrite($message, $newline);
-                fwrite($this->fileHandle, preg_replace('/\x1b\[[0-9;]*m/', '', $message) . ($newline ? PHP_EOL : ''));
+
+                // Every line in the log file gets a time, so gaps between songs can be measured
+                $text  = preg_replace('/\x1b\[[0-9;]*m/', '', $message) . ($newline ? PHP_EOL : '');
+                $stamp = '[' . (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam')))->format('H:i:s') . '] ';
+                $out   = '';
+                foreach (preg_split('/(?<=\n)/', $text) as $part) {
+                    if ($part === '') {
+                        continue;
+                    }
+                    if ($this->atLineStart && trim($part) !== '') {
+                        $out .= $stamp;
+                    }
+                    $out .= $part;
+                    $this->atLineStart = str_ends_with($part, "\n");
+                }
+                fwrite($this->fileHandle, $out);
                 fflush($this->fileHandle);
             }
         };
@@ -885,6 +892,22 @@ class RadioStartCommand extends Command
         ));
     }
 
+    /** Throws away clips made for the next song (DJ intro and scheduled moment) when that song changes. */
+    private function discardPregenerated(): void
+    {
+        if ($this->preGeneratedDjUrl !== null) {
+            $this->tts->delete($this->preGeneratedDjUrl);
+        }
+        $this->preGeneratedDjUrl  = null;
+        $this->preGeneratedDjText = null;
+        $this->preGeneratedDjType = 'between_tracks';
+
+        if ($this->preGeneratedTimeEvent !== null) {
+            $this->tts->delete($this->preGeneratedTimeEvent['url']);
+            $this->preGeneratedTimeEvent = null;
+        }
+    }
+
     /** Generate DJ text + TTS for the next track. Called early during current track playback. */
     private function pregenerateDjAnnouncement(array $track, SymfonyStyle $io): array
     {
@@ -916,101 +939,177 @@ class RadioStartCommand extends Command
         }
     }
 
-    private function playTimeEventIfScheduled(SymfonyStyle $io, ?array $nextTrack = null): bool
+    /**
+     * The scheduled moment (news, weather, morning, …) due at $at that has not played yet today,
+     * as ['key', 'type', 'theme', 'at' (timestamp of the slot)], or null. No side effects.
+     */
+    private function dueTimeEvent(\DateTimeImmutable $at): ?array
     {
         $tz     = new \DateTimeZone('Europe/Amsterdam');
-        $now    = new \DateTimeImmutable('now', $tz);
-        $hour   = (int) $now->format('H');
-        $minute = (int) $now->format('i');
-        $today  = $now->format('Y-m-d');
-        $dow    = $now->format('D');
+        $at     = $at->setTimezone($tz);
+        $hour   = (int) $at->format('H');
+        $minute = (int) $at->format('i');
+        $today  = $at->format('Y-m-d');
+        $dow    = $at->format('D');
+        $slot   = fn(int $h, int $m) => $at->setTime($h, $m)->getTimestamp();
 
-        // Theme Thursday kickoff at 09:00 — check before regular timeEvents
-        if ($dow === 'Thu' && $hour === 9 && $minute >= 0) {
-            $key = 'theme_day@9';
-            if (($this->playedTimeEvents[$key] ?? '') !== $today) {
-                $theme = $this->getActiveThemeTitle();
-                if ($theme) {
-                    $this->playedTimeEvents[$key] = $today;
-                    return $this->playThemeDayAnnouncement($theme, $io, $nextTrack);
-                }
+        // Theme Thursday kickoff at 09:00 — before the regular events
+        if ($dow === 'Thu' && $hour === 9 && ($this->playedTimeEvents['theme_day@9'] ?? '') !== $today) {
+            $theme = $this->getActiveThemeTitle();
+            if ($theme) {
+                return ['key' => 'theme_day@9', 'type' => 'theme_day', 'theme' => $theme, 'at' => $slot(9, 0)];
             }
         }
 
-        $type    = null;
-        $typeKey = null;
         foreach ($this->timeEvents as [$eventHour, $eventMinute, $eventDay, $eventType]) {
-            if ($eventHour !== $hour) {
-                continue;
-            }
-            if ($minute < $eventMinute) {
+            if ($eventHour !== $hour || $minute < $eventMinute) {
                 continue;
             }
             if ($eventDay !== null && $eventDay !== $dow) {
                 continue;
             }
-            // Track by type@hour so the same type (e.g. 'news') can fire at multiple hours per day.
+            // Tracked by type@hour so the same type (e.g. 'news') can fire at multiple hours per day.
             $key = $eventType . '@' . $eventHour;
             if (($this->playedTimeEvents[$key] ?? '') === $today) {
                 continue;
             }
-            $type    = $eventType;
-            $typeKey = $key;
-            break;
+            return ['key' => $key, 'type' => $eventType, 'theme' => null, 'at' => $slot($eventHour, $eventMinute)];
         }
 
-        if ($type === null) {
+        return null;
+    }
+
+    /**
+     * Makes the clip of a scheduled moment during the current track when that moment falls before
+     * the track ends, so it is ready at the song boundary instead of being made in silence.
+     */
+    private function pregenerateTimeEvent(array $currentTrack, array $nextTrack, SymfonyStyle $io): bool
+    {
+        $durationMs = (int) ($currentTrack['duration_ms'] ?? 0);
+        if ($durationMs <= 0) {
+            return false;
+        }
+        $endsAt = (new \DateTimeImmutable())->modify('+' . (int) ceil($durationMs / 1000) . ' seconds');
+        $event  = $this->dueTimeEvent($endsAt);
+        if ($event === null || $event['type'] === 'birthday') {
+            return false;
+        }
+        if ($event['type'] === 'ranking' && !$this->soccerPoolActive()) {
             return false;
         }
 
-        $this->playedTimeEvents[$typeKey] = $today;
+        try {
+            $io->writeln(sprintf('<comment>[%s] voorbereiden voor: %s…</comment>', $event['type'], $nextTrack['title']));
+            [$text, $url] = $this->generateTimeEventClip($event, $nextTrack, $io);
+            $this->preGeneratedTimeEvent = $event + ['text' => $text, 'url' => $url, 'track_id' => $nextTrack['id'] ?? null];
+            $io->writeln(sprintf('<comment>[%s] clip klaar</comment>', $event['type']));
+            return true;
+        } catch (\Throwable $e) {
+            $io->warning(sprintf('Time event [%s] voorbereiden mislukt: %s — wordt bij de wissel gemaakt.', $event['type'], $e->getMessage()));
+            return false;
+        }
+    }
 
-        if ($type === 'birthday') {
+    private function playTimeEventIfScheduled(SymfonyStyle $io, ?array $nextTrack = null): bool
+    {
+        $now   = new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam'));
+        $today = $now->format('Y-m-d');
+
+        // Clip made during the previous track: play it when its moment has (almost) come and it
+        // introduces the song that is actually next. Otherwise drop it and fall back to live.
+        if (($pre = $this->preGeneratedTimeEvent) !== null) {
+            $this->preGeneratedTimeEvent = null;
+            $usable = ($this->playedTimeEvents[$pre['key']] ?? '') !== $today
+                && $now->getTimestamp() >= $pre['at'] - 120
+                && $pre['track_id'] === ($nextTrack['id'] ?? null);
+            if ($usable) {
+                $this->playedTimeEvents[$pre['key']] = $today;
+                return $this->playTimeEventClip($pre, $pre['text'], $pre['url'], $io);
+            }
+            $this->tts->delete($pre['url']);
+        }
+
+        $event = $this->dueTimeEvent($now);
+        if ($event === null) {
+            return false;
+        }
+        $this->playedTimeEvents[$event['key']] = $today;
+
+        if ($event['type'] === 'birthday') {
             $this->queueBirthdayAnnouncements($io);
             return false;
-        }
-
-        // Theme Thursday kickoff — plays at 09:00 on Thursday if a theme is active
-        if ($type === 'theme_day') {
-            $theme = $this->getActiveThemeTitle();
-            if (!$theme) {
-                $io->writeln('<comment>[theme_day]</comment> Geen thema voor deze donderdag — overslaan.');
-                return false;
-            }
         }
 
         // WK pool ranking is only announced while the pool is active (both a
         // start and end date are set in var/soccer-dates.json and today falls
         // within the window), matching the WK screen on the radio page.
-        if ($type === 'ranking' && !$this->soccerPoolActive()) {
+        if ($event['type'] === 'ranking' && !$this->soccerPoolActive()) {
             $io->writeln('<comment>[ranking]</comment> WK pool niet actief (start/end datum) — overslaan.');
             return false;
         }
 
         try {
-            $weatherData = $type === 'weather' ? $this->weather->getCurrent() : null;
-            $headlines   = $type === 'news' ? $this->news->getHeadlines(3) : null;
-            $ranking     = $type === 'ranking' ? $this->fetchRanking() : null;
+            [$text, $url] = $this->generateTimeEventClip($event, $nextTrack, $io);
+        } catch (\Throwable $e) {
+            $io->warning(sprintf('Time event [%s] mislukt: %s', $event['type'], $e->getMessage()));
+            return false;
+        }
 
+        return $this->playTimeEventClip($event, $text, $url, $io);
+    }
+
+    /** @return array{0: string, 1: string} DJ text and clip URL for a scheduled moment. */
+    private function generateTimeEventClip(array $event, ?array $nextTrack, SymfonyStyle $io): array
+    {
+        $type = $event['type'];
+
+        if ($type === 'theme_day') {
             $djText = $this->djService->generate(new DjContext(
                 station: 'SRS FM',
                 track: $nextTrack['title'] ?? '',
                 artist: $nextTrack['artist'] ?? '',
                 mood: 'energetic',
-                hour: $hour,
-                type: $type,
-                weather: $weatherData,
-                headlines: $headlines,
-                ranking: $ranking,
-                recentTexts: $this->djAnnouncementRepository->findRecentTexts($type, 10),
+                hour: 9,
+                type: 'theme_day',
+                theme: $event['theme'],
+                recentTexts: $this->djAnnouncementRepository->findRecentTexts('theme_day', 5),
             ));
+            $io->writeln(sprintf('<comment>[theme_day]</comment> <info>Theme Thursday:</info> %s', $event['theme']));
+            $io->writeln('<info>DJ:</info> ' . $djText);
+            return [$djText, $this->tts->generate($djText)];
+        }
 
-            $io->writeln(sprintf('<comment>[%s]</comment> <info>DJ:</info> %s', $type, $djText));
+        $weatherData = $type === 'weather' ? $this->weather->getCurrent() : null;
+        $headlines   = $type === 'news' ? $this->news->getHeadlines(3) : null;
+        $ranking     = $type === 'ranking' ? $this->fetchRanking() : null;
 
-            $soccerBed = $this->projectDir . '/public/sounds/fillers/soccer/dj-bed.mp3';
-            $audioUrl = $type === 'ranking' && file_exists($soccerBed)
-                ? $this->tts->generateWithBed($djText, $soccerBed, 0.20)
-                : $this->tts->generate($djText);
+        $djText = $this->djService->generate(new DjContext(
+            station: 'SRS FM',
+            track: $nextTrack['title'] ?? '',
+            artist: $nextTrack['artist'] ?? '',
+            mood: 'energetic',
+            hour: (int) (new \DateTimeImmutable('@' . $event['at']))->setTimezone(new \DateTimeZone('Europe/Amsterdam'))->format('H'),
+            type: $type,
+            weather: $weatherData,
+            headlines: $headlines,
+            ranking: $ranking,
+            recentTexts: $this->djAnnouncementRepository->findRecentTexts($type, 10),
+        ));
+
+        $io->writeln(sprintf('<comment>[%s]</comment> <info>DJ:</info> %s', $type, $djText));
+
+        $soccerBed = $this->projectDir . '/public/sounds/fillers/soccer/dj-bed.mp3';
+        $audioUrl  = $type === 'ranking' && file_exists($soccerBed)
+            ? $this->tts->generateWithBed($djText, $soccerBed, 0.20)
+            : $this->tts->generate($djText);
+
+        return [$djText, $audioUrl];
+    }
+
+    private function playTimeEventClip(array $event, string $djText, string $audioUrl, SymfonyStyle $io): bool
+    {
+        try {
+            $io->writeln(sprintf('<comment>[%s] afspelen</comment>', $event['type']));
             if (!$this->useSonosForDjClips) {
                 $this->playDjClipViaBrowser($audioUrl, $io);
             } else {
@@ -1021,14 +1120,18 @@ class RadioStartCommand extends Command
             }
             $this->tts->delete($audioUrl);
 
-            $this->em->persist(new DjAnnouncement($djText, $audioUrl, $type));
+            $this->em->persist(new DjAnnouncement($djText, $audioUrl, $event['type']));
             $this->em->flush();
+
+            if ($event['type'] === 'theme_day') {
+                $io->writeln(sprintf('<info>🎭 Theme Thursday kickoff played:</info> %s', $event['theme']));
+            }
+            return true;
         } catch (\Throwable $e) {
-            $io->warning(sprintf('Time event [%s] mislukt: %s', $type, $e->getMessage()));
+            $this->tts->delete($audioUrl);
+            $io->warning(sprintf('Time event [%s] mislukt: %s', $event['type'], $e->getMessage()));
             return false;
         }
-
-        return true;
     }
 
     /** Called at 11:00 — searches Spotify and stores birthdays to play at the next song boundary. */
@@ -1150,45 +1253,6 @@ class RadioStartCommand extends Command
     }
 
     /** Plays the Theme Thursday kickoff announcement at 09:00. */
-    private function playThemeDayAnnouncement(string $theme, SymfonyStyle $io, ?array $nextTrack = null): bool
-    {
-        try {
-            $io->writeln(sprintf('<comment>[theme_day]</comment> <info>Theme Thursday:</info> %s', $theme));
-
-            $djText = $this->djService->generate(new DjContext(
-                station: 'SRS FM',
-                track: $nextTrack['title'] ?? '',
-                artist: $nextTrack['artist'] ?? '',
-                mood: 'energetic',
-                hour: 9,
-                type: 'theme_day',
-                theme: $theme,
-                recentTexts: $this->djAnnouncementRepository->findRecentTexts('theme_day', 5),
-            ));
-            $io->writeln('<info>DJ:</info> ' . $djText);
-
-            $audioUrl = $this->tts->generate($djText);
-            if (!$this->useSonosForDjClips) {
-                $this->playDjClipViaBrowser($audioUrl, $io);
-            } else {
-                $djDurationMs = (int) ($this->tts->getDuration($audioUrl) * 1000);
-                $this->radioState->setTrack('DJ Sander', 'SRS FM', $djDurationMs);
-                $this->playDjClipViaSonos($audioUrl, $io);
-                $this->skipCurrent = false;
-            }
-            $this->tts->delete($audioUrl);
-
-            $this->em->persist(new DjAnnouncement($djText, $audioUrl, 'theme_day'));
-            $this->em->flush();
-
-            $io->writeln(sprintf('<info>🎭 Theme Thursday kickoff played:</info> %s', $theme));
-            return true;
-        } catch (\Throwable $e) {
-            $io->warning(sprintf('Theme day announcement failed: %s', $e->getMessage()));
-            return false;
-        }
-    }
-
     private function playApprovedSongRequest(SymfonyStyle $io): bool
     {
         $this->em->clear();
@@ -1956,8 +2020,14 @@ class RadioStartCommand extends Command
         $this->skipCurrent = false;
     }
 
-    private function waitForTrackToEnd(SymfonyStyle $io, ?array $nextTrack = null, bool &$preQueued = false): void
+    /**
+     * @param array|null $currentTrack The track that is playing. Over UPnP, Sonos reports a duration
+     *                                 of 0:00:00 for Spotify tracks; its Spotify duration_ms is used then.
+     */
+    private function waitForTrackToEnd(SymfonyStyle $io, ?array $nextTrack = null, bool &$preQueued = false, ?array $currentTrack = null): void
     {
+        $knownDuration = (int) round(($currentTrack['duration_ms'] ?? 0) / 1000);
+
         $wasPlaying   = false;
         $graceRetries = 0;
 
@@ -2032,12 +2102,22 @@ class RadioStartCommand extends Command
                     }
                     $wasPlaying = true;
                     $graceRetries = 0;
-                    $pos = $this->sonos->getPositionInfo();
-                    if ($pos['duration'] === 0) {
+                    $pos      = $this->sonos->getPositionInfo();
+                    $duration = $pos['duration'];
+                    if ($duration === 0 && $knownDuration > 0) {
+                        // Only trust the position once the speaker is on this track: right after an
+                        // auto-transition it can still report the end of the previous one
+                        if (!str_contains($pos['uri'], (string) ($currentTrack['id'] ?? ''))) {
+                            usleep(500_000);
+                            continue;
+                        }
+                        $duration = $knownDuration;
+                    }
+                    if ($duration === 0) {
                         usleep(500_000);
                         continue;
                     }
-                    $remaining = max(0, $pos['duration'] - $pos['position']);
+                    $remaining = max(0, $duration - $pos['position']);
 
                     if (!$preQueued && $nextTrack !== null && $remaining <= 30) {
                         try {
