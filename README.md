@@ -103,6 +103,8 @@ DJ_VOICE=nl-NL-MaartenNeural
 DJ_SERVER_URL=http://192.168.1.x:8080   # URL the Sonos speaker can reach
 DJ_BED_FILE=public/sounds/fillers/dj-bed.mp3
 DJ_BED_VOLUME=0.20
+DJ_CLIP_LOUDNESS=-14       # LUFS for DJ clips and commercials; -14 = same level as Spotify music
+DJ_CLIP_VOLUME_BOOST=0     # extra volume steps while a DJ clip or commercial plays (0 = same as the music)
 DJ_PIPER_MODEL=var/piper/en_US-ryan-high.onnx   # for Piper TTS
 ELEVENLABS_API_KEY=            # for ElevenLabs
 ELEVENLABS_VOICE_ID=           # for ElevenLabs

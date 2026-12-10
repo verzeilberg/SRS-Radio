@@ -19,7 +19,81 @@ class TextToSpeechService
         private ?HttpClientInterface $httpClient        = null,
         private ?LoggerInterface     $logger            = null,
         private string              $language          = 'en',
+        private float               $loudness          = -14.0, // LUFS; Spotify normalises music to -14
     ) {}
+
+    /**
+     * Brings a clip to the configured loudness (LUFS, same level as Spotify music by default).
+     * ffmpeg's loudnorm misses the target on short speech clips by 2–5 LU, so instead:
+     * measure, apply the gain, catch the peaks with a limiter, measure again and correct.
+     */
+    private function normalizeLoudness(string $inPath, string $outPath): void
+    {
+        $input = $this->measureLoudness($inPath);
+        if ($input === null || $input < -60.0) {
+            // Silence or unmeasurable: convert without touching the level
+            shell_exec('ffmpeg -y -i ' . escapeshellarg($inPath) . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1');
+            return;
+        }
+
+        $gain = $this->loudness - $input;
+        for ($pass = 0; $pass < 3; $pass++) {
+            $filter = sprintf('volume=%sdB,alimiter=limit=0.84:level=false:attack=5:release=50', number_format(min(30.0, $gain), 2, '.', ''));
+            shell_exec('ffmpeg -y -i ' . escapeshellarg($inPath) . ' -af ' . escapeshellarg($filter) . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1');
+
+            $output = $this->measureLoudness($outPath);
+            if ($output === null || abs($output - $this->loudness) <= 0.5) {
+                return;
+            }
+            // The limiter takes some loudness away; push the gain up by what is still missing
+            $gain += $this->loudness - $output;
+        }
+    }
+
+    /**
+     * Copy of an existing audio file (e.g. a commercial) at the configured loudness, kept in a
+     * "normalized" folder next to it. Made once per file version and target; returns the original
+     * path when ffmpeg is missing or normalising fails.
+     */
+    public function normalizedCopy(string $absolutePath): string
+    {
+        if (!is_file($absolutePath) || !$this->ffmpegAvailable()) {
+            return $absolutePath;
+        }
+
+        $dir  = dirname($absolutePath) . '/normalized';
+        $stem = pathinfo($absolutePath, PATHINFO_FILENAME);
+        $hash = substr(sha1(filesize($absolutePath) . ':' . filemtime($absolutePath) . ':' . $this->loudness), 0, 10);
+        $path = $dir . '/' . $stem . '.' . $hash . '.mp3';
+
+        if (is_file($path) && filesize($path) > 0) {
+            return $path;
+        }
+        if (!is_dir($dir)) {
+            mkdir($dir, 0775, true);
+        }
+        // Older versions of this file (replaced upload or other target) are no longer needed
+        foreach (glob($dir . '/' . $stem . '.*.mp3') ?: [] as $old) {
+            @unlink($old);
+        }
+
+        $this->normalizeLoudness($absolutePath, $path);
+        if (!is_file($path) || filesize($path) === 0) {
+            @unlink($path);
+            return $absolutePath;
+        }
+        return $path;
+    }
+
+    /** Integrated loudness in LUFS (EBU R128), or null when ffmpeg cannot measure it. */
+    private function measureLoudness(string $path): ?float
+    {
+        $out = (string) shell_exec('ffmpeg -hide_banner -nostats -i ' . escapeshellarg($path) . ' -af ebur128 -f null - 2>&1');
+        // The summary at the end holds the integrated value; the last "I:" line is that one
+        return preg_match_all('/^\s*I:\s*(-?[\d.]+|-inf)\s*LUFS/m', $out, $m) && is_numeric(end($m[1]))
+            ? (float) end($m[1])
+            : null;
+    }
 
     public function setVoice(string $voice): void
     {
@@ -48,7 +122,7 @@ class TextToSpeechService
 
         $bedAbsPath = $this->pickBedFile();
         if ($bedAbsPath && $this->ffmpegAvailable()) {
-            $mixFilename = sha1($text . $this->provider . $this->voice . $this->piperModel . $this->elevenLabsVoiceId . $bedAbsPath . $this->bedVol) . '.mp3';
+            $mixFilename = sha1($text . $this->provider . $this->voice . $this->piperModel . $this->elevenLabsVoiceId . $bedAbsPath . $this->bedVol . $this->loudness) . '.mp3';
             $mixPath     = $dir . '/' . $mixFilename;
 
             if (!file_exists($mixPath) || filesize($mixPath) === 0) {
@@ -60,13 +134,10 @@ class TextToSpeechService
             return rtrim($this->serverBaseUrl, '/') . '/sounds/dj/' . $mixFilename;
         }
 
-        $finalFilename = sha1($text . $this->provider . $this->voice . $this->piperModel . $this->elevenLabsVoiceId) . '.mp3';
+        $finalFilename = sha1($text . $this->provider . $this->voice . $this->piperModel . $this->elevenLabsVoiceId . $this->loudness) . '.mp3';
         $finalPath     = $dir . '/' . $finalFilename;
         if ($this->ffmpegAvailable()) {
-            $cmd = 'ffmpeg -y -i ' . escapeshellarg($voicePath)
-                 . ' -af loudnorm=I=-11:TP=-1.5 -q:a 4 '
-                 . escapeshellarg($finalPath) . ' 2>&1';
-            shell_exec($cmd);
+            $this->normalizeLoudness($voicePath, $finalPath);
             @unlink($voicePath);
         } elseif ($voicePath !== $finalPath) {
             rename($voicePath, $finalPath);
@@ -288,7 +359,7 @@ class TextToSpeechService
         $this->generateVoice($text, $voicePath);
 
         if ($this->ffmpegAvailable() && file_exists($bedPath)) {
-            $mixFilename = sha1($text . $this->provider . $this->voice . $bedPath . $bedVol) . '.mp3';
+            $mixFilename = sha1($text . $this->provider . $this->voice . $bedPath . $bedVol . $this->loudness) . '.mp3';
             $mixPath     = $dir . '/' . $mixFilename;
             if (!file_exists($mixPath) || filesize($mixPath) === 0) {
                 @unlink($mixPath);
@@ -298,10 +369,10 @@ class TextToSpeechService
             return rtrim($this->serverBaseUrl, '/') . '/sounds/dj/' . $mixFilename;
         }
 
-        $finalFilename = sha1($text . $this->provider . $this->voice . $this->piperModel . $this->elevenLabsVoiceId) . '.mp3';
+        $finalFilename = sha1($text . $this->provider . $this->voice . $this->piperModel . $this->elevenLabsVoiceId . $this->loudness) . '.mp3';
         $finalPath     = $dir . '/' . $finalFilename;
         if ($this->ffmpegAvailable()) {
-            shell_exec('ffmpeg -y -i ' . escapeshellarg($voicePath) . ' -af loudnorm=I=-11:TP=-1.5 -q:a 4 ' . escapeshellarg($finalPath) . ' 2>&1');
+            $this->normalizeLoudness($voicePath, $finalPath);
             @unlink($voicePath);
         } elseif ($voicePath !== $finalPath) {
             rename($voicePath, $finalPath);
@@ -311,7 +382,8 @@ class TextToSpeechService
 
     private function mixWithBed(string $voicePath, string $bedPath, string $outPath, ?float $volOverride = null): void
     {
-        $vol = number_format($volOverride ?? $this->bedVol, 2, '.', '');
+        $vol     = number_format($volOverride ?? $this->bedVol, 2, '.', '');
+        $rawPath = $outPath . '.raw.wav';
 
         $voiceDur     = (float) trim(shell_exec(
             'ffprobe -v error -show_entries format=duration -of csv=p=0 '
@@ -328,17 +400,25 @@ class TextToSpeechService
              . escapeshellarg(
                  "[0:a]apad=pad_dur={$tail}[voice];"
                  . "[1:a]volume={$vol},afade=t=in:d=0.3,afade=t=out:st={$bedFadeStart}:d={$bedFadeDur}[bed];"
-                 . '[voice][bed]amix=inputs=2:duration=first,loudnorm=I=-11:TP=-1.5[out]'
+                 . '[voice][bed]amix=inputs=2:duration=first[out]'
              )
-             . ' -map [out] -q:a 4 '
-             . escapeshellarg($outPath)
+             . ' -map [out] '
+             . escapeshellarg($rawPath)
              . ' 2>&1';
 
         $output = shell_exec($cmd);
 
+        if (!file_exists($rawPath) || filesize($rawPath) === 0) {
+            @unlink($rawPath);
+            throw new \RuntimeException('ffmpeg mix mislukt: ' . ($output ?? 'geen output'));
+        }
+
+        $this->normalizeLoudness($rawPath, $outPath);
+        @unlink($rawPath);
+
         if (!file_exists($outPath) || filesize($outPath) === 0) {
             @unlink($outPath);
-            throw new \RuntimeException('ffmpeg mix mislukt: ' . ($output ?? 'geen output'));
+            throw new \RuntimeException('ffmpeg normaliseren mislukt');
         }
     }
 

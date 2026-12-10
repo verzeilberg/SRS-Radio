@@ -94,6 +94,8 @@ class RadioStartCommand extends Command
         private string $djClipIp = '',
         private bool $alarmLedsEnabled = false,
         private string $alarmLedsPython = '/usr/bin/python3',
+        private int $djClipVolumeBoost = 0,
+        private float $djClipLoudness = -14.0,
     ) {
         parent::__construct();
 
@@ -395,6 +397,7 @@ class RadioStartCommand extends Command
         $djTargetIp = $this->sonosApi->getPlayerIp()
             ?: ($this->sonos->getIp() ?: ($this->djClipIp ?: ''));
         $this->autoDetectServerUrl($io, $djTargetIp);
+        $this->prepareCommercials($io);
 
         $startAt = $input->getOption('start-at');
         if ($startAt !== null) {
@@ -1386,6 +1389,18 @@ class RadioStartCommand extends Command
         }
     }
 
+    /** Normalises every commercial up front, so the first break does not wait for ffmpeg. */
+    private function prepareCommercials(SymfonyStyle $io): void
+    {
+        $files = glob($this->projectDir . '/public/sounds/commercials/*.mp3') ?: [];
+        foreach ($files as $file) {
+            $this->tts->normalizedCopy($file);
+        }
+        if ($files) {
+            $io->writeln(sprintf('<info>Commercials:</info> %d ready at %s LUFS', count($files), $this->djClipLoudness));
+        }
+    }
+
     private function hasCommercials(): bool
     {
         $dir = $this->projectDir . '/public/sounds/commercials';
@@ -1405,7 +1420,10 @@ class RadioStartCommand extends Command
         if (!$file) return;
 
         $basename = basename($file);
-        $url      = rtrim($this->tts->getServerBaseUrl(), '/') . '/sounds/commercials/' . $basename;
+        // Played at the same loudness as the music (normalised copy, made at start-up)
+        $file     = $this->tts->normalizedCopy($file);
+        $url      = rtrim($this->tts->getServerBaseUrl(), '/') . '/sounds/commercials/'
+                  . (basename(dirname($file)) === 'normalized' ? 'normalized/' : '') . rawurlencode(basename($file));
         $duration = $this->tts->getFileDuration($file);
         $io->writeln(sprintf('<info>Commercial break:</info> %s (%.1fs)', $basename, $duration));
 
@@ -1425,7 +1443,7 @@ class RadioStartCommand extends Command
         // Sonos API path — use playAudioClip for the commercial
         if ($this->sonosApi->getGroupId()) {
             $groupVol = $this->sonosApi->getGroupVolume() ?? 40;
-            $clipVol  = min(100, $groupVol + 10);
+            $clipVol  = max(0, min(100, $groupVol + $this->djClipVolumeBoost));
             $this->sonosApi->playAudioClip($url, $clipVol);
             $end = microtime(true) + $duration + 0.3;
             while (microtime(true) < $end && $this->running && !$this->skipCurrent) {
@@ -1437,7 +1455,7 @@ class RadioStartCommand extends Command
         }
 
         // DLNA/UPnP path
-        $origVol = $this->boostVolume();
+        $origVol = $this->boostVolume($this->djClipVolumeBoost);
         try {
             $this->sonos->playHttpClip($url);
             $end = microtime(true) + $duration + 0.5;
@@ -1458,7 +1476,7 @@ class RadioStartCommand extends Command
     {
         if ($this->sonosApi->getGroupId()) {
             $groupVol = $this->sonosApi->getGroupVolume() ?? 40;
-            $clipVol  = min(100, $groupVol + 10);
+            $clipVol  = max(0, min(100, $groupVol + $this->djClipVolumeBoost));
             $io->writeln(sprintf('<comment>DJ clip via Sonos API (vol %d → clip %d): %s</comment>', $groupVol, $clipVol, $url));
             $clipStarted = $this->sonosApi->playAudioClip($url, $clipVol);
             $io->writeln($clipStarted ? '<comment>audioClip OK</comment>' : '<error>audioClip FAILED</error>');
@@ -1528,7 +1546,7 @@ class RadioStartCommand extends Command
         $duration = $this->tts->getDuration($url);
         $io->writeln(sprintf('<comment>DJ clip via DLNA/UPnP: %s (%.1fs)</comment>', $url, $duration));
 
-        $origVol = $this->boostVolume();
+        $origVol = $this->boostVolume($this->djClipVolumeBoost);
         try {
             $this->sonos->playHttpClip($url);
             $end = microtime(true) + $duration + 0.5;
@@ -1553,7 +1571,7 @@ class RadioStartCommand extends Command
                 if ($this->sonosApi->getGroupId()) {
                     $vol = $this->sonosApi->getGroupVolume();
                     if ($vol !== null) {
-                        $this->sonosApi->setGroupVolume(min(100, $vol + $boost));
+                        $this->sonosApi->setGroupVolume(max(0, min(100, $vol + $boost)));
                         return $vol;
                     }
                 }
@@ -1563,14 +1581,14 @@ class RadioStartCommand extends Command
                 // the clip plays at the same level as the music.
                 if ($this->playbackMethod === 'spotify_connect') {
                     $deviceVol = $this->sonos->getVolume();
-                    $target    = min(100, ($this->lastSpotifyVolume ?? $deviceVol) + $boost);
+                    $target    = max(0, min(100, ($this->lastSpotifyVolume ?? $deviceVol) + $boost));
                     $this->sonos->setVolume($target);
                     return $deviceVol;
                 }
 
                 // Sonos UPnP direct fallback.
                 $vol = $this->sonos->getVolume();
-                $this->sonos->setVolume(min(100, $vol + $boost));
+                $this->sonos->setVolume(max(0, min(100, $vol + $boost)));
                 return $vol;
             } catch (\Throwable $e) {
                 if ($i < 2) {

@@ -31,6 +31,7 @@ class TestBirthdayCommand extends Command
         private SonosApiService $sonosApi,
         private SonosService $sonos,
         private string $spotifyDeviceName = 'PHPSD',
+        private int $djClipVolumeBoost = 0,
     ) {
         parent::__construct();
     }
@@ -137,7 +138,7 @@ class TestBirthdayCommand extends Command
                 if ($hasSonosApi) {
                     // Overlay clip — does not interrupt current playback
                     $groupVol = $this->sonosApi->getGroupVolume() ?? 40;
-                    $clipVol  = min(100, $groupVol + 10);
+                    $clipVol  = max(0, min(100, $groupVol + $this->djClipVolumeBoost));
                     $this->sonosApi->playAudioClip($audioUrl, $clipVol);
 
                     $end = microtime(true) + $duration + 1.0;

@@ -75,6 +75,8 @@ services:
             $djClipIp: '%env(DJ_CLIP_IP)%'
             $alarmLedsEnabled: '%env(bool:ALARM_LEDS_ENABLED)%'
             $alarmLedsPython: '%env(ALARM_LEDS_PYTHON)%'
+            $djClipVolumeBoost: '%env(int:DJ_CLIP_VOLUME_BOOST)%'
+            $djClipLoudness: '%env(float:DJ_CLIP_LOUDNESS)%'
 
     App\Service\TextToSpeechService:
         arguments:
@@ -88,6 +90,7 @@ services:
             $elevenLabsApiKey:    '%env(ELEVENLABS_API_KEY)%'
             $elevenLabsVoiceId:   '%env(ELEVENLABS_VOICE_ID)%'
             $language:            '%env(DJ_LANGUAGE)%'
+            $loudness:            '%env(float:DJ_CLIP_LOUDNESS)%'
 
     App\Service\RadioStateService:
         arguments:
@@ -114,6 +117,7 @@ services:
     App\Command\TestBirthdayCommand:
         arguments:
             $spotifyDeviceName: '%env(SPOTIFY_DEVICE_NAME)%'
+            $djClipVolumeBoost: '%env(int:DJ_CLIP_VOLUME_BOOST)%'
 
     App\Service\JiraService:
         arguments:

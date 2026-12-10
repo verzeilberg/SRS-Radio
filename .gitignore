@@ -17,3 +17,5 @@
 
 # Generated DJ audio clips (runtime-created, not source files)
 /public/sounds/dj/
+# Loudness-normalised copies of commercials (made at radio start)
+/public/sounds/commercials/normalized/
