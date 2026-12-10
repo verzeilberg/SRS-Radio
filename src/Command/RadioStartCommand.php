@@ -577,9 +577,11 @@ class RadioStartCommand extends Command
                 $djDue = $djDue || $timeEventReady;
             }
 
-            // Pre-queue next track on Sonos UPnP for seamless transition
-            // (only when no DJ clip is coming up, since DJ clips use SetAVTransportURI which clears the queue)
-            $canPreQueue = !$djDue && $nextTrack !== null;
+            // Pre-queue next track on Sonos UPnP for seamless transition — only when nothing plays
+            // in between: DJ clips use SetAVTransportURI (clears the queue), and a commercial would
+            // otherwise play over the next song that Sonos already started by itself.
+            $commercialDue = $this->tracksSinceCommercial + 1 >= $this->commercialsEveryNTracks && $this->hasCommercials();
+            $canPreQueue   = !$djDue && !$commercialDue && $nextTrack !== null;
             $this->waitForTrackToEnd($io, $canPreQueue ? $nextTrack : null, $wasPreQueued, $track);
 
             if ($this->skipCurrent) {
@@ -2032,7 +2034,8 @@ class RadioStartCommand extends Command
      */
     private function waitForTrackToEnd(SymfonyStyle $io, ?array $nextTrack = null, bool &$preQueued = false, ?array $currentTrack = null): void
     {
-        $knownDuration = (int) round(($currentTrack['duration_ms'] ?? 0) / 1000);
+        $knownDuration  = (int) round(($currentTrack['duration_ms'] ?? 0) / 1000);
+        $preQueueFailed = false;
 
         $wasPlaying   = false;
         $graceRetries = 0;
@@ -2125,12 +2128,16 @@ class RadioStartCommand extends Command
                     }
                     $remaining = max(0, $duration - $pos['position']);
 
-                    if (!$preQueued && $nextTrack !== null && $remaining <= 30) {
+                    if (!$preQueued && !$preQueueFailed && $nextTrack !== null && $remaining <= 30) {
                         try {
                             $this->sonos->setNextTrack($nextTrack['id'], $nextTrack['title'], $nextTrack['artist']);
                             $preQueued = true;
                             $io->writeln('<comment>→ Volgend nummer in wachtrij</comment>');
-                        } catch (\Throwable) {}
+                        } catch (\Throwable $e) {
+                            // Once per track: the song then simply ends and the next one is started
+                            $preQueueFailed = true;
+                            $io->writeln(sprintf('<comment>→ Volgend nummer klaarzetten mislukt: %s</comment>', $e->getMessage()));
+                        }
                     }
                 }
 
