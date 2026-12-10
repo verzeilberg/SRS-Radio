@@ -24,12 +24,16 @@ class TextToSpeechService
 
     /**
      * Brings a clip to the configured loudness (LUFS, same level as Spotify music by default).
-     * ffmpeg's loudnorm misses the target on short speech clips by 2–5 LU, so instead:
-     * measure, apply the gain, catch the peaks with a limiter, measure again and correct.
+     * ffmpeg's loudnorm misses the target on short speech clips by 2–5 LU (and takes ~25 s for a
+     * 20 s clip on the Pi 3), so instead: measure, apply the gain, catch the peaks with a limiter
+     * and measure the result in that same ffmpeg run; correct when it is still off.
+     * Each ffmpeg start costs ~1.5 s on the Pi, hence as few runs as possible.
+     *
+     * @param float|null $input Loudness of $inPath when already known (measured while mixing)
      */
-    private function normalizeLoudness(string $inPath, string $outPath): void
+    private function normalizeLoudness(string $inPath, string $outPath, ?float $input = null): void
     {
-        $input = $this->measureLoudness($inPath);
+        $input ??= $this->measureLoudness($inPath);
         if ($input === null || $input < -60.0) {
             // Silence or unmeasurable: convert without touching the level
             shell_exec('ffmpeg -y -i ' . escapeshellarg($inPath) . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1');
@@ -38,10 +42,14 @@ class TextToSpeechService
 
         $gain = $this->loudness - $input;
         for ($pass = 0; $pass < 3; $pass++) {
-            $filter = sprintf('volume=%sdB,alimiter=limit=0.84:level=false:attack=5:release=50', number_format(min(30.0, $gain), 2, '.', ''));
-            shell_exec('ffmpeg -y -i ' . escapeshellarg($inPath) . ' -af ' . escapeshellarg($filter) . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1');
-
-            $output = $this->measureLoudness($outPath);
+            $filter = sprintf(
+                'volume=%sdB,alimiter=limit=0.84:level=false:attack=5:release=50,ebur128=framelog=quiet',
+                number_format(min(30.0, $gain), 2, '.', ''),
+            );
+            $output = $this->parseLoudness((string) shell_exec(
+                'ffmpeg -hide_banner -nostats -y -i ' . escapeshellarg($inPath) . ' -af ' . escapeshellarg($filter)
+                . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1'
+            ));
             if ($output === null || abs($output - $this->loudness) <= 0.5) {
                 return;
             }
@@ -88,7 +96,14 @@ class TextToSpeechService
     /** Integrated loudness in LUFS (EBU R128), or null when ffmpeg cannot measure it. */
     private function measureLoudness(string $path): ?float
     {
-        $out = (string) shell_exec('ffmpeg -hide_banner -nostats -i ' . escapeshellarg($path) . ' -af ebur128 -f null - 2>&1');
+        return $this->parseLoudness((string) shell_exec(
+            'ffmpeg -hide_banner -nostats -i ' . escapeshellarg($path) . ' -af ebur128=framelog=quiet -f null - 2>&1'
+        ));
+    }
+
+    /** Integrated loudness from the summary an ebur128 filter prints at the end of an ffmpeg run. */
+    private function parseLoudness(string $out): ?float
+    {
         // The summary at the end holds the integrated value; the last "I:" line is that one
         return preg_match_all('/^\s*I:\s*(-?[\d.]+|-inf)\s*LUFS/m', $out, $m) && is_numeric(end($m[1]))
             ? (float) end($m[1])
@@ -393,14 +408,14 @@ class TextToSpeechService
         $bedFadeStart = number_format(max(0.0, $voiceDur + 0.3), 3, '.', '');
         $bedFadeDur   = number_format($tail - 0.3, 3, '.', '');
 
-        $cmd = 'ffmpeg -y'
+        $cmd = 'ffmpeg -hide_banner -nostats -y'
              . ' -i ' . escapeshellarg($voicePath)
              . ' -stream_loop -1 -i ' . escapeshellarg($bedPath)
              . ' -filter_complex '
              . escapeshellarg(
                  "[0:a]apad=pad_dur={$tail}[voice];"
                  . "[1:a]volume={$vol},afade=t=in:d=0.3,afade=t=out:st={$bedFadeStart}:d={$bedFadeDur}[bed];"
-                 . '[voice][bed]amix=inputs=2:duration=first[out]'
+                 . '[voice][bed]amix=inputs=2:duration=first,ebur128=framelog=quiet[out]'
              )
              . ' -map [out] '
              . escapeshellarg($rawPath)
@@ -413,7 +428,8 @@ class TextToSpeechService
             throw new \RuntimeException('ffmpeg mix mislukt: ' . ($output ?? 'geen output'));
         }
 
-        $this->normalizeLoudness($rawPath, $outPath);
+        // The mix run measured itself; no separate measuring pass needed
+        $this->normalizeLoudness($rawPath, $outPath, $this->parseLoudness((string) $output));
         @unlink($rawPath);
 
         if (!file_exists($outPath) || filesize($outPath) === 0) {
