@@ -117,7 +117,7 @@ class TestBirthdayCommand extends Command
                 track: '',
                 artist: '',
                 mood: 'festive',
-                hour: (int) date('H'),
+                hour: (int) (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam')))->format('H'),
                 type: 'birthday',
                 birthdayColleague: $name,
                 recentTexts: [],

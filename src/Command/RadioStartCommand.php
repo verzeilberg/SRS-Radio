@@ -892,6 +892,12 @@ class RadioStartCommand extends Command
         ));
     }
 
+    /** Current hour in Dutch time; the Pi runs in UTC, so date('H') is an hour (or two) behind. */
+    private function localHour(): int
+    {
+        return (int) (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam')))->format('H');
+    }
+
     /** Throws away clips made for the next song (DJ intro and scheduled moment) when that song changes. */
     private function discardPregenerated(): void
     {
@@ -921,7 +927,7 @@ class RadioStartCommand extends Command
                 track: $track['title'],
                 artist: $track['artist'],
                 mood: 'energetic',
-                hour: (int) date('H'),
+                hour: $this->localHour(),
                 previousTrack: $this->trackRepository->findPreviousTrack(),
                 style: 'energy',
                 type: $type,
@@ -1176,7 +1182,7 @@ class RadioStartCommand extends Command
                 track: '',
                 artist: '',
                 mood: 'festive',
-                hour: (int) date('H'),
+                hour: $this->localHour(),
                 type: 'birthday',
                 birthdayColleague: $name,
                 recentTexts: $this->djAnnouncementRepository->findRecentTexts('birthday', 5),
@@ -1270,7 +1276,7 @@ class RadioStartCommand extends Command
                 track:         $request->getTitle(),
                 artist:        $request->getArtist(),
                 mood:          'energetic',
-                hour:          (int) date('H'),
+                hour:          $this->localHour(),
                 type:          'song_request',
                 requesterName: $request->getRequestedBy(),
                 recentTexts:   $this->djAnnouncementRepository->findRecentTexts('song_request', 5),
@@ -1417,7 +1423,7 @@ class RadioStartCommand extends Command
                     track:        '',
                     artist:       '',
                     mood:         'friendly',
-                    hour:         (int) date('H'),
+                    hour:         $this->localHour(),
                     type:         'listener_note',
                     listenerNote: $noteText,
                     listenerName: $note['sender'],
@@ -1809,7 +1815,7 @@ class RadioStartCommand extends Command
                 track:   '',
                 artist:  '',
                 mood:    'urgent',
-                hour:    (int) date('H'),
+                hour:    $this->localHour(),
                 type:    'alarm',
                 alarmKey:     $key,
                 alarmSummary: $summary,

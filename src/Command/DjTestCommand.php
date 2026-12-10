@@ -62,7 +62,7 @@ class DjTestCommand extends Command
             track: 'Wake Me Up',
             artist: 'Avicii',
             mood: 'energetic',
-            hour: (int) date('H'),
+            hour: (int) (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam')))->format('H'),
             type: $type,
             weather: $weatherData,
         ));
