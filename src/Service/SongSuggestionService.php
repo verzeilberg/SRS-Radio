@@ -192,18 +192,37 @@ class SongSuggestionService
         // "Lil Kleine & Ronnie Flex" or "X feat. Y": Spotify lists the artists separately
         $artist = preg_split('/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*/iu', $artist)[0] ?: $artist;
 
-        $exact = $this->spotify->searchTracks(sprintf('track:"%s" artist:"%s"', str_replace('"', '', $title), str_replace('"', '', $artist)), 1);
-        if ($exact) {
-            return $exact[0];
-        }
-
-        // Looser search, but only when the artist matches: otherwise it is a cover or karaoke version
-        foreach ($this->spotify->searchTracks($title . ' ' . $artist, 3) as $track) {
-            if (stripos($track['artist'], $artist) !== false) {
-                return $track;
+        // Spotify also matches loosely on artist:"…" (Nielson finds Carl Nielsen), so every hit
+        // must have the artist itself among its artists
+        $queries = [
+            [sprintf('track:"%s" artist:"%s"', str_replace('"', '', $title), str_replace('"', '', $artist)), 1],
+            [$title . ' ' . $artist, 3],
+        ];
+        foreach ($queries as [$query, $limit]) {
+            foreach ($this->spotify->searchTracks($query, $limit) as $track) {
+                if ($this->hasArtist($track['artist'], $artist)) {
+                    return $track;
+                }
             }
         }
 
         return null;
+    }
+
+    /** Whether $artist is one of the comma-separated $artists, ignoring case, accents and punctuation */
+    private function hasArtist(string $artists, string $artist): bool
+    {
+        $norm = fn(string $s) => preg_replace('/[^a-z0-9]+/', '', strtolower(
+            \Normalizer::normalize($s, \Normalizer::FORM_D) ?: $s
+        ));
+
+        $wanted = $norm($artist);
+        foreach (explode(',', $artists) as $candidate) {
+            if ($norm($candidate) === $wanted) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

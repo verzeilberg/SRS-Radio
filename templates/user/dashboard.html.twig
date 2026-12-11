@@ -57,6 +57,8 @@
             align-items: center;
         }
 
+        :root { --page-width: 960px; }
+
         /* ── Tabs ── */
         .tabs {
             display: flex;
@@ -64,7 +66,7 @@
             margin-bottom: 1.5rem;
             border-bottom: 1px solid #1e3a5f;
             width: 100%;
-            max-width: 560px;
+            max-width: var(--page-width);
         }
 
         .tab-btn {
@@ -88,7 +90,7 @@
             border-bottom-color: #64b5f6;
         }
 
-        .tab-panel { display: none; width: 100%; max-width: 560px; }
+        .tab-panel { display: none; width: 100%; max-width: var(--page-width); }
         .tab-panel.active { display: block; }
 
         /* ── Card ── */
