@@ -470,13 +470,11 @@ class AdminController extends AbstractController
     // ── Song requests ────────────────────────────────────────────────────────
 
     #[Route('/api/song-requests', name: 'app_admin_song_requests', methods: ['GET'])]
-    public function songRequests(SongRequestRepository $repo, EntityManagerInterface $em): JsonResponse
+    public function songRequests(SongRequestRepository $repo): JsonResponse
     {
-        $cutoff = new \DateTimeImmutable('-1 day');
-        $repo->deleteOlderThan($cutoff);
-        $em->flush();
+        // Older requests are kept as history for song suggestions, but no longer listed here
+        $requests = $repo->findRecentSince(new \DateTimeImmutable('-1 day'));
 
-        $requests = $repo->findRecent(50);
         return new JsonResponse(array_map(fn($r) => [
             'id'          => $r->getId(),
             'title'       => $r->getTitle(),

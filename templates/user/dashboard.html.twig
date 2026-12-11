@@ -420,6 +420,16 @@
         }
         .search-result:hover { border-color: #5b21b6; background: #0f0f25; }
 
+        .req-suggestions { margin-top: 1rem; }
+        .req-suggestions-label {
+            font-size: .7rem;
+            font-weight: 700;
+            letter-spacing: .08em;
+            text-transform: uppercase;
+            color: #6b5a8a;
+        }
+        .req-suggestions .search-results { margin-top: .5rem; }
+
         .sr-art {
             width: 40px;
             height: 40px;
@@ -570,6 +580,10 @@
                 </div>
 
                 <div class="search-results" id="search-results"></div>
+                <div class="req-suggestions" id="req-suggestions" style="display:none">
+                    <div class="req-suggestions-label">Suggested for you</div>
+                    <div class="search-results" id="suggestion-results"></div>
+                </div>
                 <div class="req-feedback" id="req-feedback"></div>
             </div>
 
@@ -703,6 +717,10 @@
             document.querySelectorAll('.tab-panel').forEach(p => {
                 p.classList.toggle('active', p.id === 'tab-' + id);
             });
+
+            if (id === 'request') {
+                loadSuggestions();
+            }
 
             if (id === 'theme-vote') {
                 startThemeVotePolling();
@@ -989,7 +1007,6 @@
 
         /* ── Song search & request ── */
         let searchDebounce;
-        let searchResultCache = [];
 
         const reqInput   = document.getElementById('req-search-input');
         const clearBtn   = document.getElementById('btn-clear-search');
@@ -1014,8 +1031,8 @@
             reqInput.value = '';
             clearBtn.style.display = 'none';
             document.getElementById('search-results').innerHTML = '';
-            searchResultCache = [];
             clearTimeout(searchDebounce);
+            showSuggestions(true);
         }
 
         async function searchSongs() {
@@ -1023,8 +1040,9 @@
             const btn  = document.getElementById('btn-search');
             const box  = document.getElementById('search-results');
 
-            if (!q) { box.innerHTML = ''; return; }
+            if (!q) { box.innerHTML = ''; showSuggestions(true); return; }
 
+            showSuggestions(false);
             btn.disabled = true;
             box.innerHTML = '<div class="notes-empty">Searching…</div>';
 
@@ -1032,37 +1050,13 @@
                 const res     = await fetch('{{ path('app_song_search') }}?q=' + encodeURIComponent(q));
                 const results = await res.json();
                 box.innerHTML = '';
-                searchResultCache = results;
 
                 if (!results.length) {
                     box.innerHTML = '<div class="notes-empty">No results found.</div>';
                     return;
                 }
 
-                results.forEach((track, index) => {
-                    const el  = document.createElement('div');
-                    el.className = 'search-result';
-
-                    const art = document.createElement(track.image ? 'img' : 'div');
-                    art.className = 'sr-art';
-                    if (track.image) { art.src = track.image; art.alt = ''; }
-
-                    const text = document.createElement('div');
-                    text.className = 'sr-text';
-                    text.innerHTML =
-                        '<div class="sr-title">'  + escHtml(track.title)  + '</div>' +
-                        '<div class="sr-artist">' + escHtml(track.artist) + '</div>';
-
-                    const reqBtn = document.createElement('button');
-                    reqBtn.className   = 'btn-request';
-                    reqBtn.textContent = 'Request';
-                    reqBtn.addEventListener('click', () => requestSong(reqBtn, index));
-
-                    el.appendChild(art);
-                    el.appendChild(text);
-                    el.appendChild(reqBtn);
-                    box.appendChild(el);
-                });
+                results.forEach(track => box.appendChild(trackRow(track)));
             } catch (_) {
                 box.innerHTML = '<div class="notes-empty">Search failed.</div>';
             } finally {
@@ -1070,8 +1064,54 @@
             }
         }
 
-        async function requestSong(btn, index) {
-            const track    = searchResultCache[index];
+        function trackRow(track) {
+            const el  = document.createElement('div');
+            el.className = 'search-result';
+
+            const art = document.createElement(track.image ? 'img' : 'div');
+            art.className = 'sr-art';
+            if (track.image) { art.src = track.image; art.alt = ''; }
+
+            const text = document.createElement('div');
+            text.className = 'sr-text';
+            text.innerHTML =
+                '<div class="sr-title">'  + escHtml(track.title)  + '</div>' +
+                '<div class="sr-artist">' + escHtml(track.artist) + '</div>';
+
+            const reqBtn = document.createElement('button');
+            reqBtn.className   = 'btn-request';
+            reqBtn.textContent = 'Request';
+            reqBtn.addEventListener('click', () => requestSong(reqBtn, track));
+
+            el.appendChild(art);
+            el.appendChild(text);
+            el.appendChild(reqBtn);
+            return el;
+        }
+
+        /* ── Suggestions, based on the listener's earlier requests ── */
+        let suggestionsLoaded = false;
+        let hasSuggestions    = false;
+
+        function showSuggestions(show) {
+            document.getElementById('req-suggestions').style.display = show && hasSuggestions ? 'block' : 'none';
+        }
+
+        async function loadSuggestions() {
+            if (suggestionsLoaded) return;
+            suggestionsLoaded = true;
+            try {
+                const res    = await fetch('{{ path('app_song_suggestions') }}');
+                const tracks = res.ok ? await res.json() : [];
+                const box    = document.getElementById('suggestion-results');
+                box.innerHTML = '';
+                tracks.forEach(track => box.appendChild(trackRow(track)));
+                hasSuggestions = tracks.length > 0;
+                showSuggestions(reqInput.value.trim() === '');
+            } catch (_) {}
+        }
+
+        async function requestSong(btn, track) {
             btn.disabled   = true;
             const feedback = document.getElementById('req-feedback');
             feedback.className = 'req-feedback';

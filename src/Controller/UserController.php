@@ -7,6 +7,7 @@ use App\Repository\SongRequestRepository;
 use App\Repository\ThemeThursdayOptionRepository;
 use App\Repository\ThemeVoteRepository;
 use App\Service\RadioStateService;
+use App\Service\SongSuggestionService;
 use App\Service\SpotifyService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -102,6 +103,12 @@ class UserController extends AbstractController
         }
 
         return new JsonResponse($spotify->searchTracks($q));
+    }
+
+    #[Route('/api/song-suggestions', name: 'app_song_suggestions', methods: ['GET'])]
+    public function songSuggestions(SongSuggestionService $suggestions): JsonResponse
+    {
+        return new JsonResponse($suggestions->suggestFor($this->getUser()->getDisplayName()));
     }
 
     #[Route('/api/song-request', name: 'app_song_request', methods: ['POST'])]
@@ -200,11 +207,9 @@ class UserController extends AbstractController
     #[Route('/api/my-song-requests', name: 'app_my_song_requests', methods: ['GET'])]
     public function mySongRequests(SongRequestRepository $repo): JsonResponse
     {
-        $displayName = $this->getUser()->getDisplayName();
-        $all         = $repo->findRecent(50);
-        $mine        = array_filter($all, fn($r) => $r->getRequestedBy() === $displayName);
+        $mine = $repo->findRecentSince(new \DateTimeImmutable('-1 day'), $this->getUser()->getDisplayName());
 
-        return new JsonResponse(array_values(array_map(fn($r) => [
+        return new JsonResponse(array_map(fn($r) => [
             'id'          => $r->getId(),
             'title'       => $r->getTitle(),
             'artist'      => $r->getArtist(),
@@ -212,6 +217,6 @@ class UserController extends AbstractController
             'requestedBy' => $r->getRequestedBy(),
             'requestedAt' => $r->getRequestedAt()->getTimestamp(),
             'status'      => $r->getStatus(),
-        ], $mine)));
+        ], $mine));
     }
 }
