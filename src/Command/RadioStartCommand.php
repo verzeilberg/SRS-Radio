@@ -59,6 +59,7 @@ class RadioStartCommand extends Command
 
     private int $tracksSinceCommercial = 0; // first break after commercialsEveryNTracks songs, not right after start
     private int $commercialsEveryNTracks = 4;
+    private ?string $lastCommercial = null; // never play the same commercial twice in a row
 
     // Pre-generated DJ clip for the next track (generated during current track playback)
     private ?string $preGeneratedDjUrl  = null;
@@ -1483,7 +1484,10 @@ class RadioStartCommand extends Command
     {
         $files = glob($this->projectDir . '/public/sounds/commercials/*.mp3');
         if (empty($files)) return null;
-        return $files[array_rand($files)];
+        if (count($files) > 1) {
+            $files = array_values(array_filter($files, fn(string $f) => $f !== $this->lastCommercial));
+        }
+        return $this->lastCommercial = $files[array_rand($files)];
     }
 
     private function playCommercialBreak(SymfonyStyle $io): void
