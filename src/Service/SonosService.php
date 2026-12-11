@@ -342,9 +342,12 @@ XML;
      * Resolve the Spotify service serial number used in x-sonos-spotify URIs.
      * Preferred sources, in order:
      *   1. /status/accounts (linked service account, available on S1)
-     *   2. the sn of the currently loaded Spotify track on the speaker
-     *   3. the SONOS_SPOTIFY_SN env override
+     *   2. the SONOS_SPOTIFY_SN env override
+     *   3. the sn of the currently loaded Spotify track on the speaker
      *   4. fallback 1
+     * The override goes before the loaded track: a track once loaded with a wrong sn (which the
+     * speaker accepts, but then refuses to Play with UPnP error 701) would otherwise be copied
+     * into every next track, and the radio stayed silent.
      */
     private function resolveSpotifySerialNum(): int
     {
@@ -358,13 +361,13 @@ XML;
             }
         }
 
+        if ($this->spotifySnOverride > 0) {
+            return $this->spotifySerialNum = $this->spotifySnOverride;
+        }
+
         $pos = $this->getPositionInfoRaw();
         if ($pos !== '' && preg_match('/sn=(\d+)/', $pos, $m)) {
             return $this->spotifySerialNum = (int) $m[1];
-        }
-
-        if ($this->spotifySnOverride > 0) {
-            return $this->spotifySerialNum = $this->spotifySnOverride;
         }
 
         return $this->spotifySerialNum = 1;
