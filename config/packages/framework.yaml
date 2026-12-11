@@ -8,6 +8,14 @@ framework:
     #esi: true
     #fragments: true
 
+    # Unknown URLs are no errors of ours: a device on the network asks for one every 30 seconds,
+    # which otherwise filled var/log with a stack trace each time
+    exceptions:
+        Symfony\Component\HttpKernel\Exception\NotFoundHttpException:
+            log_level: info
+        Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException:
+            log_level: info
+
 when@test:
     framework:
         test: true
