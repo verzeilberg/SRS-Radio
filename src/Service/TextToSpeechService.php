@@ -28,6 +28,7 @@ class TextToSpeechService
      * 20 s clip on the Pi 3), so instead: measure, apply the gain, catch the peaks with a limiter
      * and measure the result in that same ffmpeg run; correct when it is still off.
      * Each ffmpeg start costs ~1.5 s on the Pi, hence as few runs as possible.
+     * Audio only (-map 0:a): cover art embedded in the source never ends up in the clip.
      *
      * @param float|null $input Loudness of $inPath when already known (measured while mixing)
      */
@@ -36,7 +37,7 @@ class TextToSpeechService
         $input ??= $this->measureLoudness($inPath);
         if ($input === null || $input < -60.0) {
             // Silence or unmeasurable: convert without touching the level
-            shell_exec('ffmpeg -y -i ' . escapeshellarg($inPath) . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1');
+            shell_exec('ffmpeg -y -i ' . escapeshellarg($inPath) . ' -map 0:a -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1');
             return;
         }
 
@@ -47,7 +48,7 @@ class TextToSpeechService
                 number_format(min(30.0, $gain), 2, '.', ''),
             );
             $output = $this->parseLoudness((string) shell_exec(
-                'ffmpeg -hide_banner -nostats -y -i ' . escapeshellarg($inPath) . ' -af ' . escapeshellarg($filter)
+                'ffmpeg -hide_banner -nostats -y -i ' . escapeshellarg($inPath) . ' -map 0:a -af ' . escapeshellarg($filter)
                 . ' -q:a 4 ' . escapeshellarg($outPath) . ' 2>&1'
             ));
             if ($output === null || abs($output - $this->loudness) <= 0.5) {
