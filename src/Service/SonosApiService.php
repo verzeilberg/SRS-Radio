@@ -171,49 +171,6 @@ class SonosApiService
     }
 
     /**
-     * Play a Spotify track on the group.
-     * Uses loadStreamUrl which accepts Spotify URIs when Spotify is linked to the Sonos account.
-     */
-    public function playSpotifyTrack(string $spotifyUri, string $title = '', string $artist = ''): bool
-    {
-        $token = $this->getValidToken();
-        if (!$token || !$this->groupId) {
-            return false;
-        }
-
-        $trackId = str_replace('spotify:track:', '', $spotifyUri);
-
-        $response = $this->httpClient->request(
-            'POST',
-            self::API . '/groups/' . $this->groupId . '/playback/loadStreamUrl',
-            [
-                'headers' => [
-                    'Authorization' => 'Bearer ' . $token->getAccessToken(),
-                    'Content-Type'  => 'application/json',
-                ],
-                'json' => [
-                    'streamUrl'       => 'x-sonosapi-stream:' . $spotifyUri,
-                    'itemId'          => $trackId,
-                    'stationMetadata' => [
-                        'name'        => $title ?: 'SRS FM',
-                        'description' => $artist,
-                    ],
-                ],
-            ]
-        );
-
-        if ($response->getStatusCode() >= 300) {
-            throw new \RuntimeException(sprintf(
-                'Sonos API playSpotifyTrack failed (%d): %s',
-                $response->getStatusCode(),
-                $response->getContent(false)
-            ));
-        }
-
-        return true;
-    }
-
-    /**
      * Get current playback state for the group.
      */
     public function getPlayback(): array

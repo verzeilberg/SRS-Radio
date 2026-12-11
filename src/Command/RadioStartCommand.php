@@ -38,7 +38,6 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 class RadioStartCommand extends Command
 {
     private string  $playbackMethod     = 'upnp';
-    private bool    $sonosApiBroken     = false;
     private bool    $running            = true;
     private bool    $skipCurrent        = false;
     private bool    $paused             = false;
@@ -550,12 +549,9 @@ class RadioStartCommand extends Command
                     $djDurationMs = (int) ($this->tts->getDuration($this->preGeneratedDjUrl) * 1000);
                     $this->radioState->setTrack('DJ Sander', 'SRS FM', $djDurationMs);
                     try {
-                        $preLoaded = $this->playDjClipViaSonos($this->preGeneratedDjUrl, $io, $nextTrack);
+                        $this->playDjClipViaSonos($this->preGeneratedDjUrl, $io);
                         if (!$this->skipCurrent) {
                             $this->em->persist(new DjAnnouncement($this->preGeneratedDjText, $this->preGeneratedDjUrl, $this->preGeneratedDjType));
-                            if ($preLoaded) {
-                                $wasPreQueued = true;
-                            }
                         }
                     } catch (\Throwable $e) {
                         $io->warning('DJ afspelen mislukt: ' . $e->getMessage());
@@ -761,18 +757,8 @@ class RadioStartCommand extends Command
             throw new \RuntimeException(sprintf('Spotify device "%s" unreachable after retries.', $name));
         }
 
-        if (!$this->sonosApiBroken && $this->sonosApi->getGroupId()) {
-            try {
-                $io->writeln('<comment>→ Sonos API</comment>');
-                $this->sonosApi->playSpotifyTrack($track['uri'], $track['title'], $track['artist']);
-                $this->playbackMethod = 'sonos_api';
-                return;
-            } catch (\Throwable $e) {
-                $this->sonosApiBroken = true;
-                $io->warning(sprintf('Sonos API playback mislukt (%s) — valt terug op UPnP.', $e->getMessage()));
-            }
-        }
-
+        // Music goes over UPnP: the Sonos cloud API cannot play a single Spotify track
+        // (its loadStreamUrl takes radio streams only), so it is used for DJ clips and volume only.
         try {
             $this->sonos->play($track['id'], $track['title'], $track['artist']);
             if ($notice = $this->sonos->takeNotice()) {
@@ -1413,12 +1399,6 @@ class RadioStartCommand extends Command
                     $playback  = $this->spotify->getCurrentPlayback();
                     $isPlaying = !empty($playback) && $playback['is_playing'];
                     $remaining = $isPlaying ? ($playback['duration_ms'] - $playback['progress_ms']) / 1000 : 0;
-                } elseif ($this->playbackMethod === 'sonos_api') {
-                    $playback  = $this->sonosApi->getPlayback();
-                    $isPlaying = !empty($playback) && $playback['is_playing'];
-                    $remaining = $isPlaying && $playback['duration_ms'] > 0
-                        ? ($playback['duration_ms'] - $playback['progress_ms']) / 1000
-                        : 0;
                 } else {
                     $isPlaying = $this->sonos->isPlaying();
                     $remaining  = 0;
@@ -1616,7 +1596,7 @@ class RadioStartCommand extends Command
         $this->skipCurrent = false;
     }
 
-    private function playDjClipViaSonos(string $url, SymfonyStyle $io, ?array $nextTrack = null): bool
+    private function playDjClipViaSonos(string $url, SymfonyStyle $io): void
     {
         if ($this->sonosApi->getGroupId()) {
             $groupVol = $this->sonosApi->getGroupVolume() ?? 40;
@@ -1626,65 +1606,12 @@ class RadioStartCommand extends Command
             $io->writeln($clipStarted ? '<comment>audioClip OK</comment>' : '<error>audioClip FAILED</error>');
 
             $duration = $this->tts->getDuration($url);
-            if ($clipStarted && $nextTrack !== null && $duration > 2) {
-                // Pre-load the next track near the end of the clip so the
-                // transition is seamless but the DJ voice finishes first.
-                $preloadAt = microtime(true) + ($duration * 0.95);
-                while (microtime(true) < $preloadAt && $this->running && !$this->skipCurrent) {
-                    $this->checkSignals();
-                    usleep(100_000);
-                }
-                if ($this->running && !$this->skipCurrent) {
-                    $preLoaded = false;
-                    // The preload uses the Sonos API. When that API already
-                    // proved unreliable (music plays via UPnP), don't attempt
-                    // it — the call would fail anyway, and falsely reporting an
-                    // auto-transition afterwards would skip the announced track
-                    // so a different song plays right after the DJ intro.
-                    // In Spotify Connect mode the music must keep running through
-                    // Spotify: loading the track via the Sonos API switches the
-                    // speaker away from Spotify Connect, after which Spotify can
-                    // no longer reach it and only DJ clips are heard. The main
-                    // loop starts the track via Spotify once the clip is done.
-                    if (!$this->sonosApiBroken && $this->playbackMethod !== 'spotify_connect') {
-                        try {
-                            $preLoaded = $this->sonosApi->playSpotifyTrack($nextTrack['uri'], $nextTrack['title'], $nextTrack['artist']);
-                            $io->writeln('<comment>→ Volgend nummer klaargezet tijdens clip</comment>');
-                        } catch (\Throwable $e) {
-                            $io->warning(sprintf('Voorladen volgend nummer mislukt: %s', $e->getMessage()));
-                        }
-                    }
-                    $remaining = ($duration * 0.05) + 0.5;
-                    if ($remaining > 0) {
-                        usleep((int) ($remaining * 1_000_000));
-                    }
-                    // Report an auto-transition only when the announced track
-                    // really started playing after the clip. The old
-                    // isPlaying() check here was always true while the DJ clip
-                    // itself was still playing, so a failed preload silently
-                    // skipped the announced track and the next one played.
-                    if ($preLoaded) {
-                        for ($i = 0; $i < 15; $i++) {
-                            try {
-                                $playback = $this->sonosApi->getPlayback();
-                                if (!empty($playback) && $playback['is_playing']) {
-                                    return true;
-                                }
-                            } catch (\Throwable) {}
-                            usleep(200_000);
-                        }
-                    }
-                    // Preload failed or the track never started — the main loop
-                    // must start the announced track explicitly.
-                    return false;
-                }
-            }
             $end = microtime(true) + $duration + 0.3;
             while (microtime(true) < $end && $this->running && !$this->skipCurrent) {
                 $this->checkSignals();
                 usleep(100_000);
             }
-            return false;
+            return;
         }
 
         $duration = $this->tts->getDuration($url);
@@ -1704,7 +1631,6 @@ class RadioStartCommand extends Command
         } finally {
             $this->restoreVolume($origVol);
         }
-        return false;
     }
 
     private function boostVolume(int $boost = 10): ?int
@@ -1829,12 +1755,6 @@ class RadioStartCommand extends Command
                 $resumePosition = $pos['position'];
             } catch (\Throwable) {}
             try { $this->sonos->stop(); } catch (\Throwable) {}
-        } elseif ($this->playbackMethod === 'sonos_api') {
-            try {
-                $playback       = $this->sonosApi->getPlayback();
-                $resumePosition = (int) (($playback['progress_ms'] ?? 0) / 1000);
-            } catch (\Throwable) {}
-            try { $this->sonos->stop(); } catch (\Throwable) {}
         } elseif ($this->playbackMethod === 'spotify_connect') {
             try { $this->spotify->pause(); } catch (\Throwable) {}
         }
@@ -1875,8 +1795,6 @@ class RadioStartCommand extends Command
                     sleep(2);
                     $this->sonos->seek($resumePosition);
                 }
-            } elseif ($this->playbackMethod === 'sonos_api') {
-                $this->sonosApi->playSpotifyTrack($this->currentTrack['uri'], $this->currentTrack['title'], $this->currentTrack['artist']);
             } elseif ($this->playbackMethod === 'spotify_connect') {
                 $this->spotify->playTrack($this->currentTrack['uri']);
             }
@@ -2201,26 +2119,6 @@ class RadioStartCommand extends Command
                         $this->lastSpotifyVolume = $playback['volume_percent'];
                     }
                     $remaining = ($playback['duration_ms'] - $playback['progress_ms']) / 1000;
-                } elseif ($this->playbackMethod === 'sonos_api') {
-                    $playback = $this->sonosApi->getPlayback();
-                    if (empty($playback) || (!$playback['is_playing'] && !$this->paused)) {
-                        if (!$wasPlaying) {
-                            sleep(2);
-                            $wasPlaying = true;
-                            continue;
-                        }
-                        $graceRetries++;
-                        if ($graceRetries > 2) {
-                            break;
-                        }
-                        usleep(1_000_000);
-                        continue;
-                    }
-                    $wasPlaying = true;
-                    $graceRetries = 0;
-                    if ($playback['duration_ms'] > 0) {
-                        $remaining = ($playback['duration_ms'] - $playback['progress_ms']) / 1000;
-                    }
                 } else {
                     if (!$this->sonos->isPlaying() && !$this->paused) {
                         if (!$wasPlaying) {
@@ -2273,7 +2171,6 @@ class RadioStartCommand extends Command
                         try {
                             $stillPlaying = match ($this->playbackMethod) {
                                 'spotify_connect' => (bool) ($this->spotify->getCurrentPlayback()['is_playing'] ?? false),
-                                'sonos_api'       => (bool) ($this->sonosApi->getPlayback()['is_playing'] ?? false),
                                 default           => $this->sonos->isPlaying(),
                             };
                             if (!$stillPlaying) break;

@@ -195,49 +195,23 @@ class TestBirthdayCommand extends Command
         $io->section('Playing birthday song');
         $trackId = str_replace('spotify:track:', '', $birthdayUri);
         try {
-            if ($hasSonosApi) {
-                $io->writeln(sprintf('<comment>Via Sonos API: %s</comment>', $birthdayUri));
-                $this->sonosApi->playSpotifyTrack($birthdayUri, 'Happy Birthday ' . $name, 'SRS FM');
+            // The Sonos cloud API cannot play a single Spotify track; the song goes over UPnP
+            $io->writeln(sprintf('<comment>Via Sonos UPnP: %s</comment>', $birthdayUri));
+            $this->sonos->play($trackId, 'Happy Birthday ' . $name, 'SRS FM');
 
-                sleep(5);
-                while ($this->running) {
-                    if (function_exists('pcntl_signal_dispatch')) pcntl_signal_dispatch();
-                    try {
-                        $playback  = $this->sonosApi->getPlayback();
-                        if (empty($playback) || !$playback['is_playing']) break;
-                        // Sonos API may not report a duration for Spotify streams —
-                        // keep polling until playback stops in that case.
-                        if ($playback['duration_ms'] > 0) {
-                            $remaining = ($playback['duration_ms'] - $playback['progress_ms']) / 1000;
-                            $io->writeln(sprintf('<comment>%.0fs remaining...</comment>', $remaining));
-                            if ($remaining <= 3) break;
-                            sleep(min(10, max(1, (int) $remaining - 3)));
-                        } else {
-                            sleep(10);
-                        }
-                    } catch (\Throwable) {
-                        break;
-                    }
-                }
-            } else {
-                // UPnP: play Spotify track directly on Sonos
-                $io->writeln(sprintf('<comment>Via Sonos UPnP: %s</comment>', $birthdayUri));
-                $this->sonos->play($trackId, 'Happy Birthday ' . $name, 'SRS FM');
-
-                sleep(5);
-                while ($this->running) {
-                    if (function_exists('pcntl_signal_dispatch')) pcntl_signal_dispatch();
-                    try {
-                        if (!$this->sonos->isPlaying()) break;
-                        $pos = $this->sonos->getPositionInfo();
-                        if ($pos['duration'] === 0) { sleep(2); continue; }
-                        $remaining = max(0, $pos['duration'] - $pos['position']);
-                        $io->writeln(sprintf('<comment>%.0fs remaining...</comment>', $remaining));
-                        if ($remaining <= 3) break;
-                        sleep(min(10, max(1, (int) $remaining - 3)));
-                    } catch (\Throwable) {
-                        break;
-                    }
+            sleep(5);
+            while ($this->running) {
+                if (function_exists('pcntl_signal_dispatch')) pcntl_signal_dispatch();
+                try {
+                    if (!$this->sonos->isPlaying()) break;
+                    $pos = $this->sonos->getPositionInfo();
+                    if ($pos['duration'] === 0) { sleep(2); continue; }
+                    $remaining = max(0, $pos['duration'] - $pos['position']);
+                    $io->writeln(sprintf('<comment>%.0fs remaining...</comment>', $remaining));
+                    if ($remaining <= 3) break;
+                    sleep(min(10, max(1, (int) $remaining - 3)));
+                } catch (\Throwable) {
+                    break;
                 }
             }
         } catch (\Throwable $e) {
