@@ -2855,6 +2855,23 @@
                 }
             });
         });
+
+        // After a form posts back (e.g. adding a colleague) the URL holds the section's anchor.
+        // The sections above fill in by polling after the page loads and push it down, so
+        // jump to it again once they have loaded.
+        if (location.hash.startsWith('#section-')) {
+            const target = document.getElementById(location.hash.slice(1));
+            if (target) {
+                const link = document.querySelector(`#sideNav a[href="${location.hash}"]`);
+                if (link) setActiveLink(link);
+                const jump = () => target.scrollIntoView({ block: 'start' });
+                jump();
+                setTimeout(jump, 400);
+                setTimeout(jump, 1200);
+                // Drop the anchor, so a reload starts at the top again
+                history.replaceState(null, '', location.pathname + location.search);
+            }
+        }
     </script>
 </body>
 </html>

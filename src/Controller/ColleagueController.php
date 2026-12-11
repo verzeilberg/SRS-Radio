@@ -37,7 +37,7 @@ class ColleagueController extends AbstractController
 
         if ($name === '' || !checkdate($month, $day, 2000)) {
             $this->addFlash('error', 'Name and birthdate (month/day) are required.');
-            return $this->redirectToRoute('colleagues');
+            return $this->back($request);
         }
 
         $date = new \DateTimeImmutable(sprintf('2000-%02d-%02d', $month, $day));
@@ -66,17 +66,14 @@ class ColleagueController extends AbstractController
         $this->em->flush();
 
         $this->addFlash('success', "{$name} added.");
-        $returnTo = $request->request->get('_return_to');
-        return $this->redirectToRoute($returnTo === 'admin' ? 'app_admin_dashboard' : 'colleagues');
+        return $this->back($request);
     }
 
     #[Route('/{id}', methods: ['POST'], requirements: ['id' => '\d+'])]
     public function delete(int $id, Request $request): Response
     {
-        $returnTo = $request->request->get('_return_to');
-
         if ($request->request->get('_method') !== 'DELETE') {
-            return $this->redirectToRoute($returnTo === 'admin' ? 'app_admin_dashboard' : 'colleagues');
+            return $this->back($request);
         }
 
         $colleague = $this->repository->find($id);
@@ -89,6 +86,16 @@ class ColleagueController extends AbstractController
             $this->addFlash('success', $colleague->getName() . ' removed.');
         }
 
-        return $this->redirectToRoute($returnTo === 'admin' ? 'app_admin_dashboard' : 'colleagues');
+        return $this->back($request);
+    }
+
+    /** Back to where the form was: on the admin page that is its birthday section, not the top */
+    private function back(Request $request): Response
+    {
+        if ($request->request->get('_return_to') === 'admin') {
+            return $this->redirectToRoute('app_admin_dashboard', ['_fragment' => 'section-birthday-calendar']);
+        }
+
+        return $this->redirectToRoute('colleagues');
     }
 }
