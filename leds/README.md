@@ -14,13 +14,18 @@ cat >> .env.local <<'ENV'
 ALARM_LEDS_ENABLED=1
 ALARM_LEDS_PYTHON=/home/srs/scripts/.venv/bin/python3
 ENV
-echo 'srs ALL=(root) NOPASSWD: /home/srs/scripts/.venv/bin/python3 /var/www/srs-radio/leds/red_leds.py *' \
+printf '%s ALL=(root) NOPASSWD: /home/srs/scripts/.venv/bin/python3 /var/www/srs-radio/leds/red_leds.py *\n' srs www-data \
   | sudo tee /etc/sudoers.d/srs-radio-leds
 sudo chmod 440 /etc/sudoers.d/srs-radio-leds
 sudo visudo -c
 ```
 
 Test: `sudo -u srs sudo -n /home/srs/scripts/.venv/bin/python3 /var/www/srs-radio/leds/red_leds.py 5`
+
+The rule needs both users: the cron job runs the radio as root, the admin page's start button
+as www-data and the remote start over SSH as srs. When sudo refuses or the script fails while
+starting, the radio log shows `[ALARM] LED strip failed for user "…"` instead of
+`[ALARM] LED strip red for …s`.
 
 ## Scripts
 

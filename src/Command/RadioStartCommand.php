@@ -1861,13 +1861,33 @@ class RadioStartCommand extends Command
             return;
         }
 
-        $cmd = sprintf(
-            'sudo -n %s %s %d > /dev/null 2>&1 &',
+        $command = sprintf(
+            '%s %s %d',
             escapeshellarg($this->alarmLedsPython),
             escapeshellarg($this->projectDir . '/leds/red_leds.py'),
             (int) ceil($seconds)
         );
-        shell_exec($cmd);
+
+        // The script runs in the background, so its errors used to vanish: started from the admin
+        // page the radio runs as www-data, which the sudoers rule may not cover, and the strip
+        // stayed dark without a word. sudo refuses at once and a broken script fails while
+        // starting, so whatever it wrote to stderr in its first second is worth reporting.
+        $errFile = tempnam(sys_get_temp_dir(), 'alarm-leds-');
+        shell_exec('sudo -n ' . $command . ' > /dev/null 2> ' . escapeshellarg($errFile) . ' &');
+        usleep(1_000_000);
+        $error = trim((string) @file_get_contents($errFile));
+        @unlink($errFile);
+
+        if ($error !== '') {
+            $user = function_exists('posix_geteuid') ? (posix_getpwuid(posix_geteuid())['name'] ?? '?') : get_current_user();
+            $io->warning(sprintf(
+                '[ALARM] LED strip failed for user "%s" (see leds/README.md): %s',
+                $user,
+                mb_substr($error, -400),
+            ));
+            return;
+        }
+
         $io->writeln(sprintf('<comment>[ALARM] LED strip red for %ds</comment>', (int) ceil($seconds)));
     }
 
