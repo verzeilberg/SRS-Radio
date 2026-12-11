@@ -97,7 +97,9 @@ systemctl enable --now srs-radio-start.timer srs-radio-stop.timer srs-radio-star
 systemctl restart srs-jira-monitor.service
 systemctl reload php8.4-fpm
 # Within broadcasting hours the radio goes back on air right away
-if [[ $(date +%u) -le 5 && $(date +%H%M) -ge 0900 && $(date +%H%M) -lt 1700 ]]; then
+# 10#: "0930" would otherwise be read as an (invalid) octal number
+now=$((10#$(date +%H%M)))
+if [[ $(date +%u) -le 5 && $now -ge 900 && $now -lt 1700 ]]; then
     systemctl start srs-radio.service
 fi
 
