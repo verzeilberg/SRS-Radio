@@ -1,0 +1,11 @@
+# The admin page (www-data) and the remote start over SSH (srs) may not start services
+# themselves; they write var/radio-start.flag and this starts the radio.
+[Unit]
+Description=Start the SRS FM radio when the start flag appears
+
+[Path]
+PathExists=/var/www/srs-radio/var/radio-start.flag
+Unit=srs-radio.service
+
+[Install]
+WantedBy=multi-user.target

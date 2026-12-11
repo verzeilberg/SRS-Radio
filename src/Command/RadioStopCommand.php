@@ -20,7 +20,7 @@ class RadioStopCommand extends Command
         // Primary: read the PID file
         if (file_exists($pidFile)) {
             $pid = (int) trim(file_get_contents($pidFile));
-            if ($pid > 0 && posix_kill($pid, 0)) {
+            if (RadioStartCommand::isAlive($pid)) {
                 $pids[] = $pid;
             } else {
                 $io->writeln("Cleaning up stale PID file (process $pid is gone).");
@@ -42,16 +42,22 @@ class RadioStopCommand extends Command
             return Command::SUCCESS;
         }
 
+        $signalled = true;
         foreach ($pids as $pid) {
             $io->writeln("Sending stop signal to radio process (PID $pid)...");
-            posix_kill($pid, SIGTERM);
+            // Another user's radio (e.g. the systemd service as www-data) cannot be signalled:
+            // the stop flag below reaches it instead
+            $signalled = posix_kill($pid, SIGTERM) && $signalled;
+        }
+        if (!$signalled) {
+            file_put_contents(RadioStartCommand::stopFlagFile(), '1');
         }
 
         // Wait up to 30 seconds for all processes to exit
         $allStopped = false;
         for ($i = 0; $i < 30; $i++) {
             sleep(1);
-            $alive = array_filter($pids, fn(int $p) => posix_kill($p, 0));
+            $alive = array_filter($pids, fn(int $p) => RadioStartCommand::isAlive($p));
             if (empty($alive)) {
                 $allStopped = true;
                 break;

@@ -5,6 +5,7 @@ namespace App\Controller;
 use App\Command\RadioStartCommand;
 use App\Entity\Playlist;
 use App\Entity\ThemeThursdayOption;
+use App\Repository\AlarmEventRepository;
 use App\Repository\ColleagueRepository;
 use App\Repository\PlaylistRepository;
 use App\Repository\SongRequestRepository;
@@ -146,7 +147,7 @@ class AdminController extends AbstractController
         $pidFile = RadioStartCommand::pidFile();
         if (file_exists($pidFile)) {
             $existingPid = (int) trim(file_get_contents($pidFile));
-            if ($existingPid > 0 && posix_kill($existingPid, 0)) {
+            if (RadioStartCommand::isAlive($existingPid)) {
                 return new JsonResponse(['success' => false, 'message' => 'Radio is already running'], 400);
             }
             @unlink($pidFile);
@@ -165,6 +166,14 @@ class AdminController extends AbstractController
                 'success' => false,
                 'message' => 'Radio is already running on ' . $remoteStatus['name'] . ' (PID ' . $remoteStatus['pid'] . '). Stop it there first.',
             ], 400);
+        }
+
+        // As systemd service the radio runs under one user with the same rights however it was
+        // started; srs-radio-start.path starts it as soon as this flag appears
+        if (RadioStartCommand::systemdUnitInstalled()) {
+            file_put_contents(RadioStartCommand::startFlagFile(), '1');
+
+            return new JsonResponse(['success' => true, 'message' => 'Radio starting…']);
         }
 
         $device = '';
@@ -468,6 +477,20 @@ class AdminController extends AbstractController
     }
 
     // ── Song requests ────────────────────────────────────────────────────────
+
+    #[Route('/api/alarms', name: 'app_admin_alarms', methods: ['GET'])]
+    public function alarms(AlarmEventRepository $repo): JsonResponse
+    {
+        return new JsonResponse(array_map(fn($a) => [
+            'key'         => $a->getTicketKey(),
+            'summary'     => $a->getSummary(),
+            'handledAt'   => $a->getHandledAt()->getTimestamp(),
+            'outcome'     => $a->getOutcome(),
+            'djBroadcast' => $a->isDjBroadcast(),
+            'leds'        => $a->getLeds(),
+            'note'        => $a->getNote(),
+        ], $repo->findRecent(20)));
+    }
 
     #[Route('/api/song-requests', name: 'app_admin_song_requests', methods: ['GET'])]
     public function songRequests(SongRequestRepository $repo): JsonResponse

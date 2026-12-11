@@ -60,11 +60,13 @@ class JiraMonitorCommand extends Command
             try {
                 $tickets     = $this->jira->getHighestPriorityTickets($labels, $this->alarmAccount);
                 $currentKeys = array_keys($tickets);
-                
-                // DEBUG
-                $io->writeln(sprintf('[DEBUG] Fetched %d tickets', count($tickets)));
-                foreach ($tickets as $key => $ticket) {
-                    $io->writeln(sprintf('[DEBUG]   %s - %s [%s]', $key, $ticket['summary'], $ticket['status']));
+
+                // Every poll in detail only with -v: at one poll per 5 s it otherwise floods the journal
+                if ($io->isVerbose()) {
+                    $io->writeln(sprintf('[%s] Fetched %d ticket(s)', $this->now(), count($tickets)));
+                    foreach ($tickets as $key => $ticket) {
+                        $io->writeln(sprintf('  %s - %s [%s]', $key, $ticket['summary'], $ticket['status']));
+                    }
                 }
 
                 $this->writeStateFile($tickets);

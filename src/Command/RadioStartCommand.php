@@ -2,6 +2,7 @@
 namespace App\Command;
 
 use App\DTO\DjContext;
+use App\Entity\AlarmEvent;
 use App\Entity\DjAnnouncement;
 use App\Entity\SongRequest;
 use App\Entity\Track;
@@ -13,6 +14,7 @@ use App\Repository\ThemeThursdayOptionRepository;
 use App\Repository\ThemeVoteRepository;
 use App\Repository\TrackRepository;
 use App\Service\DjScriptService;
+use App\Service\JiraService;
 use App\Service\RadioStateService;
 use App\Service\RemoteRadioService;
 use App\Service\SonosApiService;
@@ -90,6 +92,7 @@ class RadioStartCommand extends Command
         private ThemeThursdayOptionRepository $themeThursdayOptionRepository,
         private ThemeVoteRepository $themeVoteRepository,
         private HttpClientInterface $httpClient,
+        private JiraService $jira,
         private string $projectDir,
         private string $spotifyDeviceName = 'PHPSD',
         private int $weatherHour = 12,
@@ -130,6 +133,32 @@ class RadioStartCommand extends Command
     public static function stopFlagFile(): string    { return '/var/www/srs-radio/var/radio-stop.flag'; }
     public static function restartFlagFile(): string { return '/var/www/srs-radio/var/radio-restart.flag'; }
     public static function launchFile(): string      { return '/var/www/srs-radio/var/radio-launch.json'; }
+    /** Watched by srs-radio-start.path: writing it makes systemd start the radio service */
+    public static function startFlagFile(): string   { return '/var/www/srs-radio/var/radio-start.flag'; }
+
+    /** Exit code that makes systemd start the service again (RestartForceExitStatus) */
+    public const EXIT_RESTART = 75;
+
+    /** Whether the radio is set up as systemd service (deploy/systemd), so starting goes through systemd */
+    public static function systemdUnitInstalled(): bool
+    {
+        return file_exists('/etc/systemd/system/srs-radio.service');
+    }
+
+    /** Whether this process was started by systemd */
+    private static function runsUnderSystemd(): bool
+    {
+        return getenv('INVOCATION_ID') !== false;
+    }
+
+    /**
+     * Whether a process exists. Signal 0 to another user's process fails with EPERM although
+     * it runs: the web server (www-data) asking about a radio of root or srs, or the other way round.
+     */
+    public static function isAlive(int $pid): bool
+    {
+        return $pid > 0 && (posix_kill($pid, 0) || posix_get_last_error() === 1 /* EPERM */);
+    }
 
     /**
      * Find all running radio:start processes by inspecting the process list.
@@ -159,7 +188,7 @@ class RadioStartCommand extends Command
             if ($pid <= 0 || $pid === $myPid) {
                 continue;
             }
-            if (!posix_kill($pid, 0)) {
+            if (!self::isAlive($pid)) {
                 continue;
             }
             if (!self::isPhpProcess($pid)) {
@@ -168,6 +197,21 @@ class RadioStartCommand extends Command
             $pids[] = $pid;
         }
         return $pids;
+    }
+
+    /** $path becomes $path.1, $path.1 becomes $path.2 and so on; the oldest beyond $keep goes */
+    private static function rotateLog(string $path, int $keep): void
+    {
+        if (!file_exists($path) || filesize($path) === 0) {
+            return;
+        }
+        @unlink($path . '.' . $keep);
+        for ($i = $keep - 1; $i >= 1; $i--) {
+            if (file_exists($path . '.' . $i)) {
+                @rename($path . '.' . $i, $path . '.' . ($i + 1));
+            }
+        }
+        @rename($path, $path . '.1');
     }
 
     private static function isPhpProcess(int $pid): bool
@@ -327,10 +371,19 @@ class RadioStartCommand extends Command
 
         // Tee all output to the log file so the admin page always reflects the current run,
         // regardless of whether the radio was started from the terminal or the admin page.
+        // The previous runs stay as radio.log.1 … radio.log.7, so an incident can still be looked up later
+        self::rotateLog(self::logFile(), 7);
         $logFh     = fopen(self::logFile(), 'w');
         $teeOutput = $this->createTeeOutput($output, $logFh);
         $io        = new SymfonyStyle($input, $teeOutput);
         $io->title('SRS FM — Autonomous Radio Station');
+        $io->writeln(sprintf(
+            'Started %s as %s, PID %d%s',
+            (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Amsterdam')))->format('l j F Y H:i'),
+            function_exists('posix_geteuid') ? (posix_getpwuid(posix_geteuid())['name'] ?? '?') : get_current_user(),
+            $myPid,
+            self::runsUnderSystemd() ? ' (systemd)' : '',
+        ));
 
         // Set up signal handlers early so SIGTERM/SIGINT are caught even
         // during device discovery and other potentially-long setup calls.
@@ -350,6 +403,10 @@ class RadioStartCommand extends Command
         $this->clearDjSounds();
 
         $deviceName = $input->getOption('device');
+        // systemd starts without options: use the device of the previous run, as the admin page's start did
+        if ($deviceName === null && self::runsUnderSystemd() && file_exists(self::launchFile())) {
+            $deviceName = json_decode((string) file_get_contents(self::launchFile()), true)['device'] ?? null;
+        }
         $this->launchDevice = $deviceName;
         if ($deviceName !== null) {
             $this->activeDeviceName = $deviceName;
@@ -612,6 +669,14 @@ class RadioStartCommand extends Command
         $this->clearDjSounds();
         @unlink(self::pidFile());
         @unlink(self::pauseFlagFile());
+
+        if ($this->shouldRestart && self::runsUnderSystemd()) {
+            // systemd starts a fresh process (RestartForceExitStatus); spawning one ourselves
+            // would put it outside the service
+            $io->success('Radio restarting...');
+            fclose($logFh);
+            return self::EXIT_RESTART;
+        }
 
         if ($this->shouldRestart) {
             $io->writeln('<comment>Restarting radio...</comment>');
@@ -1720,17 +1785,32 @@ class RadioStartCommand extends Command
         // Older format: a single alarm object instead of a list
         $alarms = is_array($decoded) ? (isset($decoded['key']) ? [$decoded] : array_values($decoded)) : [];
 
-        // Generate every clip first while the music keeps playing
+        // Generate every clip first while the music keeps playing. Every alarm gets a record,
+        // so afterwards it is clear whether it went off and whether the LEDs came on.
         $clips = [];
         try {
             foreach ($alarms as $alarm) {
-                $clip = $this->prepareAlarmClip($io, $alarm);
-                if ($clip !== null) {
-                    $clips[] = $clip;
+                $event = new AlarmEvent((string) ($alarm['key'] ?? '?'), (string) ($alarm['summary'] ?? ''));
+                $this->em->persist($event);
+
+                // The alarm may have waited for a radio that was off: skip tickets that are done by now
+                if ($this->jira->isTicketOpen($event->getTicketKey()) === false) {
+                    $io->writeln(sprintf('<comment>[ALARM] %s is already resolved, skipped.</comment>', $event->getTicketKey()));
+                    $event->setOutcome(AlarmEvent::OUTCOME_RESOLVED);
+                    continue;
                 }
+
+                $clip = $this->prepareAlarmClip($io, $alarm);
+                if ($clip === null) {
+                    $event->setOutcome(AlarmEvent::OUTCOME_FAILED, 'No clip: siren file missing');
+                    continue;
+                }
+                $event->setDjBroadcast($clip['generated']);
+                $clips[] = $clip + ['event' => $event];
             }
         } finally {
             @unlink($claimedFile);
+            $this->flushAlarmEvents();
         }
 
         if (!$clips) {
@@ -1757,17 +1837,21 @@ class RadioStartCommand extends Command
         }
 
         // Clips are ready: LEDs, fullscreen alarm + playback, one ticket after another
-        $this->startAlarmLeds($io, array_sum(array_map(fn(array $c) => $c['duration'] + 2.0, $clips)));
+        $leds = $this->startAlarmLeds($io, array_sum(array_map(fn(array $c) => $c['duration'] + 2.0, $clips)));
 
         try {
             foreach ($clips as $clip) {
+                $clip['event']->setLeds($leds);
                 if (!$this->running) {
-                    break;
+                    $clip['event']->setOutcome(AlarmEvent::OUTCOME_FAILED, 'Radio stopped before playback');
+                    continue;
                 }
                 $this->radioState->setAlarm($clip['key'], $clip['summary']);
-                $this->playAlarmClip($io, $clip);
+                $error = $this->playAlarmClip($io, $clip);
+                $clip['event']->setOutcome($error === null ? AlarmEvent::OUTCOME_PLAYED : AlarmEvent::OUTCOME_FAILED, $error);
             }
         } finally {
+            $this->flushAlarmEvents();
             $this->radioState->clearAlarm();
             foreach ($clips as $clip) {
                 if ($clip['generated']) {
@@ -1855,10 +1939,11 @@ class RadioStartCommand extends Command
      * by itself when the time is up, so we never have to signal the root-owned process.
      * Needs a sudoers rule on the Pi, see leds/README.md.
      */
-    private function startAlarmLeds(SymfonyStyle $io, float $seconds): void
+    /** @return string "on", "disabled" or what went wrong, for the alarm record */
+    private function startAlarmLeds(SymfonyStyle $io, float $seconds): string
     {
         if (!$this->alarmLedsEnabled) {
-            return;
+            return 'disabled';
         }
 
         $command = sprintf(
@@ -1885,13 +1970,15 @@ class RadioStartCommand extends Command
                 $user,
                 mb_substr($error, -400),
             ));
-            return;
+            return sprintf('failed for %s: %s', $user, mb_substr($error, -200));
         }
 
         $io->writeln(sprintf('<comment>[ALARM] LED strip red for %ds</comment>', (int) ceil($seconds)));
+        return 'on';
     }
 
-    private function playAlarmClip(SymfonyStyle $io, array $clip): void
+    /** @return string|null why playback failed, null when it played */
+    private function playAlarmClip(SymfonyStyle $io, array $clip): ?string
     {
         $io->writeln(sprintf('<comment>[ALARM] Clip: %s (%.1fs)</comment>', $clip['url'], $clip['duration']));
 
@@ -1912,8 +1999,20 @@ class RadioStartCommand extends Command
                 $this->sonos->waitForClipToEnd((int) ($clip['duration'] + 5));
             }
             $io->writeln('<comment>[ALARM] DJ broadcast done.</comment>');
+            return null;
         } catch (\Throwable $e) {
             $io->warning('[ALARM] Alarm playback failed: ' . $e->getMessage());
+            return 'Playback failed: ' . $e->getMessage();
+        }
+    }
+
+    /** Saving the alarm records must never get in the way of the alarm itself */
+    private function flushAlarmEvents(): void
+    {
+        try {
+            $this->em->flush();
+        } catch (\Throwable $e) {
+            fwrite(STDERR, '[ALARM] Could not save alarm record: ' . $e->getMessage() . PHP_EOL);
         }
     }
 

@@ -32,8 +32,6 @@ class JiraService
             $jql .= ' AND labels in (' . $quoted . ')';
         }
 
-        error_log('[JiraService] JQL: ' . $jql);
-
         $response = $this->httpClient->request('GET', rtrim($this->host, '/') . '/rest/api/3/search/jql', [
             'auth_basic' => [$this->user, $this->token],
             'query'      => [
@@ -47,9 +45,6 @@ class JiraService
             throw new \RuntimeException(sprintf('Jira API error %d: %s', $response->getStatusCode(), $response->getContent(false)));
         }
 
-        $data = $response->toArray();
-        error_log('[JiraService] Response: ' . json_encode($data));
-        
         $tickets = [];
         foreach ($response->toArray()['issues'] ?? [] as $issue) {
             $tickets[$issue['key']] = [
@@ -61,5 +56,28 @@ class JiraService
         }
 
         return $tickets;
+    }
+
+    /**
+     * Whether the ticket is still open (status category not "Done"). Null when Jira cannot be
+     * asked: callers should then assume it is open rather than swallow an alarm.
+     */
+    public function isTicketOpen(string $key): ?bool
+    {
+        try {
+            $response = $this->httpClient->request('GET', rtrim($this->host, '/') . '/rest/api/3/issue/' . rawurlencode($key), [
+                'auth_basic' => [$this->user, $this->token],
+                'query'      => ['fields' => 'status'],
+                'timeout'    => 10,
+            ]);
+            if ($response->getStatusCode() !== 200) {
+                return null;
+            }
+            $category = $response->toArray()['fields']['status']['statusCategory']['key'] ?? null;
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $category === null ? null : $category !== 'done';
     }
 }

@@ -1,5 +1,15 @@
 monolog:
     handlers:
+        # Warnings and errors from the web app, the radio and the Jira monitor, one file per day in
+        # var/log, two weeks kept. Without this they only went to stderr, which php-fpm drops.
+        # 0666: the web server (www-data) and console runs as srs or root all append to the same file.
+        main:
+            type: rotating_file
+            path: '%kernel.logs_dir%/%kernel.environment%.log'
+            level: warning
+            max_files: 14
+            file_permission: '0666'
+            channels: ['!event', '!deprecation']
         console:
             type: console
             channels: ['!http_client']

@@ -918,6 +918,9 @@
         .req-badge.approved { background: rgba(91,33,182,.3);   color: #b47fff; border: 1px solid #5b21b6; }
         .req-badge.played   { background: rgba(134,239,172,.1); color: #86efac; border: 1px solid #2e7d52; }
         .req-badge.rejected { background: rgba(239,68,68,.1);   color: #fca5a5; border: 1px solid #991b1b; }
+        .req-badge.failed   { background: rgba(239,68,68,.1);   color: #fca5a5; border: 1px solid #991b1b; }
+        .req-badge.resolved { background: rgba(100,116,139,.15); color: #94a3b8; border: 1px solid #475569; }
+        .alarm-note { color: #fca5a5; font-size: .75rem; margin-top: .2rem; }
 
         .req-actions { display: flex; gap: .4rem; }
         .btn-approve {
@@ -1033,6 +1036,7 @@
             <li><a href="#section-theme-thursday" data-section="section-theme-thursday">Theme Thursday</a></li>
             <li><a href="#section-theme-thursday-options" data-section="section-theme-thursday-options">Theme Thu Options</a></li>
             <li><a href="#section-teams-message" data-section="section-teams-message">Teams Message</a></li>
+            <li><a href="#section-alarms" data-section="section-alarms">Alarms</a></li>
             <li><a href="#section-radio-log" data-section="section-radio-log">Radio log</a></li>
             <li><a href="#section-birthday-calendar" data-section="section-birthday-calendar">Birthday calendar</a></li>
             <li><a href="#section-wk-pool" data-section="section-wk-pool">WK Pool</a></li>
@@ -1432,6 +1436,39 @@
                 </div>
             </div>
         </div>
+
+        {# ── Jira alarms: what the radio did with each one ── #}
+        <section id="section-alarms" class="section-anchor">
+            <div class="section">
+                <div class="section-header">
+                    <h2>
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#b47fff" stroke-width="1.5" style="vertical-align:middle;margin-right:.25rem">
+                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                            <line x1="12" y1="9" x2="12" y2="13"/>
+                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                        </svg>
+                        Alarms
+                    </h2>
+                    <span class="section-count" id="alarm-count"></span>
+                </div>
+
+                <div class="section-card">
+                <table class="req-table">
+                    <thead>
+                        <tr>
+                            <th>Ticket</th>
+                            <th>When</th>
+                            <th>Broadcast</th>
+                            <th>LEDs</th>
+                        </tr>
+                    </thead>
+                    <tbody id="alarm-tbody">
+                        <tr><td colspan="4" class="req-empty">Loading…</td></tr>
+                    </tbody>
+                </table>
+                </div>
+            </div>
+        </section>
 
         {# ◀◀ Radio log ◀◀ #}
         <section id="section-radio-log" class="section-anchor">
@@ -2084,6 +2121,41 @@
 
         pollSongRequests();
         setInterval(pollSongRequests, 8000);
+
+        /* ── Alarms ── */
+        async function pollAlarms() {
+            try {
+                const res    = await fetch('{{ path('app_admin_alarms') }}');
+                const alarms = await res.json();
+                const tbody  = document.getElementById('alarm-tbody');
+                document.getElementById('alarm-count').textContent = alarms.length ? alarms.length + ' recent' : '';
+
+                if (!alarms.length) {
+                    tbody.innerHTML = '<tr><td colspan="4" class="req-empty">No alarms recorded yet.</td></tr>';
+                    return;
+                }
+
+                const outcomeLabel = { played: 'Played', resolved: 'Already resolved', failed: 'Failed' };
+                tbody.innerHTML = alarms.map(a => {
+                    const when = new Date(a.handledAt * 1000).toLocaleString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+                    const leds = a.leds === null ? '—'
+                        : a.leds === 'on' ? '<span class="req-badge played">On</span>'
+                        : a.leds === 'disabled' ? '<span class="req-badge resolved">Disabled</span>'
+                        : '<span class="req-badge failed">Failed</span><div class="alarm-note">' + escReq(a.leds) + '</div>';
+                    return '<tr>' +
+                        '<td><strong>' + escReq(a.key) + '</strong><br><span style="color:#6b5a8a;font-size:.8rem">' + escReq(a.summary) + '</span></td>' +
+                        '<td style="color:#4a6a8a;font-size:.8rem">' + escReq(when) + '</td>' +
+                        '<td><span class="req-badge ' + escReq(a.outcome) + '">' + escReq(outcomeLabel[a.outcome] || a.outcome) + '</span>' +
+                            (a.outcome === 'played' && !a.djBroadcast ? '<div style="color:#6b5a8a;font-size:.75rem;margin-top:.2rem">siren only</div>' : '') +
+                            (a.note ? '<div class="alarm-note">' + escReq(a.note) + '</div>' : '') + '</td>' +
+                        '<td>' + leds + '</td>' +
+                    '</tr>';
+                }).join('');
+            } catch (_) {}
+        }
+
+        pollAlarms();
+        setInterval(pollAlarms, 30000);
 
         /* ── Listener notes ── */
         async function pollListenerNotes() {

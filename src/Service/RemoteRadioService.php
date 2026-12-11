@@ -66,11 +66,11 @@ class RemoteRadioService
         // Stale stop/restart/skip flags (e.g. left over from a previous stop)
         // are cleared first — otherwise the freshly started radio would
         // immediately stop itself.
+        // With the systemd service (deploy/systemd) a start flag is enough: srs-radio-start.path
+        // starts the service and clears the stale flags. Give it a moment before status() looks.
         $cmd = sprintf(
-            'rm -f %s/var/radio-stop.flag %s/var/radio-restart.flag %s/var/radio-skip.flag; cd %s && nohup php bin/console radio:s""tart > /dev/null 2>&1 < /dev/null & echo $!',
-            $this->dir,
-            $this->dir,
-            $this->dir,
+            'if [ -f /etc/systemd/system/srs-radio.service ]; then touch %1$s/var/radio-start.flag && sleep 4; '
+            . 'else rm -f %1$s/var/radio-stop.flag %1$s/var/radio-restart.flag %1$s/var/radio-skip.flag; cd %1$s && nohup php bin/console radio:s""tart > /dev/null 2>&1 < /dev/null & echo $!; fi',
             $this->dir,
         );
         [$out] = $this->ssh($cmd);

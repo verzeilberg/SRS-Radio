@@ -1,0 +1,6 @@
+[Unit]
+Description=Stop the SRS FM radio
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl stop srs-radio.service

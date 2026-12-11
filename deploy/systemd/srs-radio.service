@@ -1,0 +1,26 @@
+# SRS FM radio as a service, always as www-data (like the web server and the Jira monitor), so
+# the rights are the same however the radio was started: timer, admin page or remote start.
+# Started by srs-radio-start.timer (Mon–Fri 09:00) and srs-radio-start.path (start flag written
+# by the admin page or RemoteRadioService); stopped by srs-radio-stop.timer (Mon–Fri 17:00).
+# Install with deploy/install-systemd.sh.
+[Unit]
+Description=SRS FM radio
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+UMask=0002
+WorkingDirectory=/var/www/srs-radio
+# Flags left over from an earlier run would stop or skip the new one right away
+ExecStartPre=/bin/rm -f /var/www/srs-radio/var/radio-start.flag /var/www/srs-radio/var/radio-stop.flag /var/www/srs-radio/var/radio-restart.flag /var/www/srs-radio/var/radio-skip.flag
+ExecStart=/usr/bin/php bin/console radio:start
+# A crash restarts the radio; exit code 75 is the admin page's "restart"
+Restart=on-failure
+RestartForceExitStatus=75
+RestartSec=10
+# SIGTERM makes radio:start finish cleanly (stop playback, clear its files)
+KillSignal=SIGTERM
+TimeoutStopSec=45

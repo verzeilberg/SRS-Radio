@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop the SRS FM radio on weekdays at 17:00
+
+[Timer]
+OnCalendar=Mon..Fri 17:00
+Unit=srs-radio-stop.service
+
+[Install]
+WantedBy=timers.target

@@ -29,8 +29,14 @@ class DjScriptService
                     'messages'    => [
                         ['role' => 'user', 'content' => $prompt],
                     ],
+                    // A short radio text needs little thinking. Without this the model spent
+                    // thousands of tokens reasoning per clip, against the 8000 tokens a minute the
+                    // free Groq tier allows the DJ, alarms and song suggestions together.
+                    'reasoning_effort'      => 'low',
+                    'max_completion_tokens' => 1500,
                     'temperature' => 1.1,
                 ],
+                'timeout' => 30,
             ]
         );
 

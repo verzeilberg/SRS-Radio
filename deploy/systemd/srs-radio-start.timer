@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the SRS FM radio on weekdays at 09:00
+
+[Timer]
+OnCalendar=Mon..Fri 09:00
+Unit=srs-radio.service
+
+[Install]
+WantedBy=timers.target
