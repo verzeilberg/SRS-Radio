@@ -17,9 +17,9 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 class SongSuggestionService
 {
     private const HISTORY_SIZE  = 30;
-    private const ASK_FOR       = 10; // some names will not be found on Spotify
+    private const ASK_FOR       = 15; // Groq makes up some titles, which Spotify then does not find
     private const CACHE_TTL     = 6 * 3600;
-    private const RETRY_TTL     = 300; // after a failed Groq call
+    private const RETRY_TTL     = 60; // after a failed Groq call
 
     public function __construct(
         private HttpClientInterface $httpClient,
@@ -107,6 +107,21 @@ class SongSuggestionService
             Answer with JSON only: {"songs": [{"title": "...", "artist": "..."}]}
             PROMPT;
 
+        // Groq now and then returns nothing usable; one retry, but not when rate limited
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            $names = $this->requestNames($prompt, $rateLimited);
+            if ($names || $rateLimited) {
+                return $names;
+            }
+        }
+
+        return [];
+    }
+
+    /** @return list<array{title: string, artist: string}> */
+    private function requestNames(string $prompt, ?bool &$rateLimited): array
+    {
+        $rateLimited = false;
         try {
             $response = $this->httpClient->request('POST', 'https://api.groq.com/openai/v1/chat/completions', [
                 'headers' => [
@@ -114,36 +129,51 @@ class SongSuggestionService
                     'Content-Type'  => 'application/json',
                 ],
                 'json' => [
-                    'model'           => 'openai/gpt-oss-20b',
-                    'messages'        => [['role' => 'user', 'content' => $prompt]],
-                    'response_format' => ['type' => 'json_object'],
-                    'temperature'     => 0.9,
+                    'model'                 => 'openai/gpt-oss-20b',
+                    'messages'              => [['role' => 'user', 'content' => $prompt]],
+                    // No JSON mode: Groq rejects its own output with json_validate_failed now and then.
+                    // Low reasoning keeps it from spending the whole budget (and the shared
+                    // tokens-per-minute limit the DJ also needs) on thinking.
+                    'reasoning_effort'      => 'low',
+                    'max_completion_tokens' => 2000,
+                    'temperature'           => 0.9,
                 ],
                 'timeout' => 20,
             ]);
 
-            if ($response->getStatusCode() !== 200) {
+            $status = $response->getStatusCode();
+            if ($status !== 200) {
+                $rateLimited = $status === 429;
                 $this->logger->warning('Song suggestions: Groq returned {status}: {body}', [
-                    'status' => $response->getStatusCode(),
-                    'body'   => $response->getContent(false),
+                    'status' => $status,
+                    'body'   => substr($response->getContent(false), 0, 500),
                 ]);
                 return [];
             }
 
-            $content = $response->toArray()['choices'][0]['message']['content'] ?? '';
-            $songs   = json_decode($content, true)['songs'] ?? [];
+            $content = (string) ($response->toArray()['choices'][0]['message']['content'] ?? '');
         } catch (\Throwable $e) {
             $this->logger->warning('Song suggestions: Groq call failed: {message}', ['message' => $e->getMessage()]);
             return [];
         }
 
+        // The JSON object, also when wrapped in a code fence or a sentence
+        $start = strpos($content, '{');
+        $end   = strrpos($content, '}');
+        $data  = $start !== false && $end > $start ? json_decode(substr($content, $start, $end - $start + 1), true) : null;
+        $songs = is_array($data) ? ($data['songs'] ?? []) : [];
+
         $names = [];
         foreach (is_array($songs) ? $songs : [] as $song) {
-            $title  = trim((string) ($song['title'] ?? ''));
-            $artist = trim((string) ($song['artist'] ?? ''));
+            $title  = is_array($song) ? trim((string) ($song['title'] ?? '')) : '';
+            $artist = is_array($song) ? trim((string) ($song['artist'] ?? '')) : '';
             if ($title !== '' && $artist !== '') {
                 $names[] = ['title' => $title, 'artist' => $artist];
             }
+        }
+
+        if (!$names) {
+            $this->logger->warning('Song suggestions: no songs in Groq answer: {content}', ['content' => substr($content, 0, 500)]);
         }
 
         return $names;
@@ -159,6 +189,9 @@ class SongSuggestionService
 
     private function findOnSpotify(string $title, string $artist): ?array
     {
+        // "Lil Kleine & Ronnie Flex" or "X feat. Y": Spotify lists the artists separately
+        $artist = preg_split('/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*/iu', $artist)[0] ?: $artist;
+
         $exact = $this->spotify->searchTracks(sprintf('track:"%s" artist:"%s"', str_replace('"', '', $title), str_replace('"', '', $artist)), 1);
         if ($exact) {
             return $exact[0];
