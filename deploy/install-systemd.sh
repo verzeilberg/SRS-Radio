@@ -3,7 +3,7 @@
 # Run once on the Pi:
 #   sudo /var/www/srs-radio/deploy/install-systemd.sh
 #
-# Afterwards the radio always runs as www-data: Mon–Fri 09:00–17:00 by timer, or started from
+# Afterwards the radio always runs as www-data: Mon–Fri 09:00–17:05 by timer, or started from
 # the admin page. srs can update without root via deploy/pull.sh.
 set -euo pipefail
 
@@ -99,7 +99,7 @@ systemctl reload php8.4-fpm
 # Within broadcasting hours the radio goes back on air right away
 # 10#: "0930" would otherwise be read as an (invalid) octal number
 now=$((10#$(date +%H%M)))
-if [[ $(date +%u) -le 5 && $now -ge 900 && $now -lt 1700 ]]; then
+if [[ $(date +%u) -le 5 && $now -ge 900 && $now -lt 1705 ]]; then
     systemctl start srs-radio.service
 fi
 

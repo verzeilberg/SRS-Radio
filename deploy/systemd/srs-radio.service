@@ -1,7 +1,7 @@
 # SRS FM radio as a service, always as www-data (like the web server and the Jira monitor), so
 # the rights are the same however the radio was started: timer, admin page or remote start.
 # Started by srs-radio-start.timer (Mon–Fri 09:00) and srs-radio-start.path (start flag written
-# by the admin page or RemoteRadioService); stopped by srs-radio-stop.timer (Mon–Fri 17:00).
+# by the admin page or RemoteRadioService); stopped by srs-radio-stop.timer (Mon–Fri 17:05).
 # Install with deploy/install-systemd.sh.
 [Unit]
 Description=SRS FM radio

@@ -1,8 +1,8 @@
 [Unit]
-Description=Stop the SRS FM radio on weekdays at 17:00
+Description=Stop the SRS FM radio on weekdays at 17:05 (after the 17:00 end-of-day announcement)
 
 [Timer]
-OnCalendar=Mon..Fri 17:00
+OnCalendar=Mon..Fri 17:05
 Unit=srs-radio-stop.service
 
 [Install]
