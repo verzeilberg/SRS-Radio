@@ -775,6 +775,9 @@ class RadioStartCommand extends Command
 
         try {
             $this->sonos->play($track['id'], $track['title'], $track['artist']);
+            if ($notice = $this->sonos->takeNotice()) {
+                $io->warning($notice);
+            }
             $io->writeln('<comment>→ Sonos UPnP</comment>');
             $this->playbackMethod = 'upnp';
             return;

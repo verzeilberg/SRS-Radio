@@ -9,6 +9,10 @@ class SonosService
     private ?int    $spotifyServiceId     = null;
     private ?string $avTransportUrl       = null;
     private ?string $renderingControlUrl  = null;
+    private ?string $notice               = null;
+
+    /** Spotify serial numbers tried when the known one stops working (Sonos hands them out from 1 up) */
+    private const SERIAL_CANDIDATES = 12;
 
     public function __construct(
         private HttpClientInterface $httpClient,
@@ -181,16 +185,77 @@ XML;
         $this->soap('Play', ['InstanceID' => 0, 'Speed' => 1]);
     }
 
+    /**
+     * Start a Spotify track and make sure it really plays. When Spotify is linked to the Sonos
+     * again, its serial number changes: a track with the old number is refused (UPnP error 701)
+     * or accepted while the speaker stays silent. Then the other serial numbers are tried and the
+     * one that plays is remembered (see takeNotice()).
+     */
     public function play(string $spotifyTrackId, string $title, string $artist): void
     {
         $this->clearNextTrack();
 
-        $this->setTrack('SetAVTransportURI', $spotifyTrackId, $title, $artist);
+        $sn    = $this->resolveSpotifySerialNum();
+        $error = $this->tryPlay($spotifyTrackId, $title, $artist);
+        if ($error === null) {
+            return;
+        }
 
-        $this->soap('Play', [
-            'InstanceID' => 0,
-            'Speed'      => 1,
-        ]);
+        for ($candidate = 1; $candidate <= self::SERIAL_CANDIDATES; $candidate++) {
+            if ($candidate === $sn) {
+                continue;
+            }
+            $this->spotifySerialNum = $candidate;
+            if ($this->tryPlay($spotifyTrackId, $title, $artist) === null) {
+                $this->rememberSerialNum($candidate);
+                $this->notice = sprintf('Spotify-serienummer op de Sonos gewijzigd: %d → %d (onthouden)', $sn, $candidate);
+                return;
+            }
+        }
+
+        $this->spotifySerialNum = $sn;
+        throw new \RuntimeException(sprintf('%s; geen ander Spotify-serienummer (1–%d) speelt', $error, self::SERIAL_CANDIDATES));
+    }
+
+    /** A message about something play() fixed on its own, once; null when there is none */
+    public function takeNotice(): ?string
+    {
+        $notice       = $this->notice;
+        $this->notice = null;
+        return $notice;
+    }
+
+    /** Load and start the track with the current serial number; null when it plays, otherwise why not */
+    private function tryPlay(string $spotifyTrackId, string $title, string $artist): ?string
+    {
+        try {
+            $this->setTrack('SetAVTransportURI', $spotifyTrackId, $title, $artist);
+            $this->soap('Play', ['InstanceID' => 0, 'Speed' => 1]);
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
+
+        // A good track is TRANSITIONING (loading) at once and PLAYING within a second or two;
+        // with a wrong serial number the speaker stays STOPPED
+        for ($i = 0; $i < 16; $i++) {
+            usleep(500_000);
+            $info = $this->soap('GetTransportInfo', ['InstanceID' => 0]);
+            if (str_contains($info, '<CurrentTransportState>PLAYING</CurrentTransportState>')) {
+                return null;
+            }
+        }
+
+        return 'Sonos speelt het nummer niet af (blijft stil)';
+    }
+
+    private static function serialNumFile(): string
+    {
+        return dirname(__DIR__, 2) . '/var/sonos-spotify-sn';
+    }
+
+    private function rememberSerialNum(int $sn): void
+    {
+        @file_put_contents(self::serialNumFile(), $sn . "\n");
     }
 
     /**
@@ -342,9 +407,10 @@ XML;
      * Resolve the Spotify service serial number used in x-sonos-spotify URIs.
      * Preferred sources, in order:
      *   1. /status/accounts (linked service account, available on S1)
-     *   2. the SONOS_SPOTIFY_SN env override
-     *   3. the sn of the currently loaded Spotify track on the speaker
-     *   4. fallback 1
+     *   2. the number play() found working last time (var/sonos-spotify-sn)
+     *   3. the SONOS_SPOTIFY_SN env override
+     *   4. the sn of the currently loaded Spotify track on the speaker
+     *   5. fallback 1
      * The override goes before the loaded track: a track once loaded with a wrong sn (which the
      * speaker accepts, but then refuses to Play with UPnP error 701) would otherwise be copied
      * into every next track, and the radio stayed silent.
@@ -359,6 +425,11 @@ XML;
             if ($account['type'] === '2311') {
                 return $this->spotifySerialNum = $account['serial_num'];
             }
+        }
+
+        $learned = (int) @file_get_contents(self::serialNumFile());
+        if ($learned > 0) {
+            return $this->spotifySerialNum = $learned;
         }
 
         if ($this->spotifySnOverride > 0) {
